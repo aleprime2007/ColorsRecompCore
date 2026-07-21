@@ -3,34 +3,22 @@
 
 #include "types.h"
 
-// Minimal CPU support ABI for generated code and CPU tests.
-//
-// ABI status:
-// - Fields up through `ram_size` intentionally mirror DolRecomp's current
-//   generated-code CPUState contract.
-// - DolRuntime extends that contract only at the tail with `external_pointer`,
-//   used as a fast path for host-backed external memory such as locked cache.
-// - Do not insert fields into the mirrored prefix without coordinating a
-//   generated-code ABI bump with DolRecomp.
-// - ABI v2 adds `downcount` at the tail: a guest-cycle charge accumulator.
-//   Generated code subtracts each basic block's Gekko cycle cost (mirroring
-//   Dolphin's PPCTables costs) at block entry; the embedding environment
-//   consumes and resets it (Dolphin chassis: per-dispatch flush into
-//   ppc_state.downcount). Hosts that do not meter guest time may ignore it
-//   (s64: it cannot wrap in any realistic session).
 #define DOLRUNTIME_CPU_ABI_VERSION 2u
-#define DOLRUNTIME_CPU_ABI_DOLRECOMP_PREFIX 1u
-#define DOLRUNTIME_CPU_ABI_EXTERNAL_POINTER_EXTENSION 1u
+#define GXRUNTIME_CPU_ABI_VERSION 2u
 
 #define GC_MAIN_RAM_SIZE    (24 * 1024 * 1024)
 #define GC_RAM_BASE         0x80000000u
 #define GC_RAM_UNCACHED     0xC0000000u
 
-#define PPC_EXC_PROGRAM        0x00000001u
-#define PPC_EXC_DSI            0x00000002u
-#define PPC_EXC_ALIGNMENT      0x00000004u
-#define PPC_EXC_SYSTEM_CALL    0x00000008u
-#define PPC_EXC_MACHINE_CHECK  0x00000010u
+#define WII_MEM2_SIZE       (64 * 1024 * 1024)
+#define WII_MEM2_BASE       0x90000000u
+#define WII_MEM2_UNCACHED   0xD0000000u
+
+#define PPC_EXC_PROGRAM       0x00000001u
+#define PPC_EXC_DSI           0x00000002u
+#define PPC_EXC_ALIGNMENT     0x00000004u
+#define PPC_EXC_SYSTEM_CALL   0x00000008u
+#define PPC_EXC_MACHINE_CHECK 0x00000010u
 #define PPC_EXC_FP_UNAVAILABLE 0x00000020u
 
 #define PPC_PROGRAM_FP        0x00100000u
@@ -40,12 +28,12 @@
 
 #define PPC_DSI_EAR_DISABLED  0x00100000u
 
-#define PPC_VECTOR_MACHINE_CHECK  0x00200u
-#define PPC_VECTOR_DSI            0x00300u
-#define PPC_VECTOR_ALIGNMENT      0x00600u
-#define PPC_VECTOR_PROGRAM        0x00700u
+#define PPC_VECTOR_MACHINE_CHECK 0x00200u
+#define PPC_VECTOR_DSI           0x00300u
+#define PPC_VECTOR_ALIGNMENT     0x00600u
+#define PPC_VECTOR_PROGRAM       0x00700u
 #define PPC_VECTOR_FP_UNAVAILABLE 0x00800u
-#define PPC_VECTOR_SYSTEM_CALL    0x00C00u
+#define PPC_VECTOR_SYSTEM_CALL   0x00C00u
 
 #define PPC_HID2_LSQE   0x80000000u
 #define PPC_HID2_PSE    0x20000000u
@@ -53,12 +41,13 @@
 #define PPC_HID2_DCHERR 0x00800000u
 #define PPC_HID2_DCHEE  0x00080000u
 
+#define PPC_GEKKO_PVR 0x00083214u
+
 typedef struct CPUState CPUState;
 typedef u64 (*PPCExternalRead)(CPUState* cpu, u32 ea, u8 size);
 typedef void (*PPCExternalWrite)(CPUState* cpu, u32 ea, u64 value, u8 size);
 typedef u32 (*PPCExternalRead32)(CPUState* cpu, u32 ea, u8 rid);
 typedef void (*PPCExternalWrite32)(CPUState* cpu, u32 ea, u32 value, u8 rid);
-typedef void* (*PPCExternalPointer)(CPUState* cpu, u32 ea, u32 size);
 typedef void (*PPCInstructionFallback)(CPUState* cpu, u32 raw, u32 cia);
 typedef bool (*PPCHostCall)(CPUState* cpu, u32 address);
 
@@ -82,6 +71,7 @@ struct CPUState {
     u64 timebase;
     u32 sr[16];
     u32 gqr[8];
+    u32 spr[1024];
     u32 exception;
     u32 program_exception;
     u32 tlb_last_vps;
@@ -106,11 +96,13 @@ struct CPUState {
 
     u8* ram;
     u32 ram_size;
-    PPCExternalPointer external_pointer;
+    u8* mem2;
+    u32 mem2_size;
     s64 downcount;
 };
 
 bool cpu_init(CPUState* cpu);
+bool cpu_alloc_mem2(CPUState* cpu, u32 size); //mem 2 only exists after first aloc
 void cpu_free(CPUState* cpu);
 void cpu_reset(CPUState* cpu);
 
@@ -137,21 +129,15 @@ bool ppc_trap_condition(u8 to, u32 a, u32 b);
 void ppc_set_xer_ov(CPUState* cpu, bool ov);
 void ppc_take_exception(CPUState* cpu, u32 exception, u32 vector, u32 srr0, u32 srr1_info);
 void ppc_program_exception(CPUState* cpu, u32 cause, u32 cia);
-
-/* Gekko lazy FP: generated FPU instructions call this first. Returns true
- * when MSR[FP] is set; otherwise raises the FP-unavailable exception (srr0 =
- * cia so the instruction retries after the OS restores the FP context) and
- * returns false. ppc_lazy_fp_set_enabled(false) restores the historical
- * execute-regardless behavior for hosts that eagerly restore FP state
- * themselves (StrikersRecomp standalone; see recomp-codegen.md Lazy FPU). */
 bool ppc_fp_available(CPUState* cpu, u32 cia);
-void ppc_lazy_fp_set_enabled(bool enabled);
 void ppc_fallback_instruction(CPUState* cpu, u32 raw, u32 cia);
 bool ppc_host_call(CPUState* cpu, u32 address);
 void ppc_system_call_exception(CPUState* cpu, u32 cia);
 void ppc_dsi_exception(CPUState* cpu, u32 ea, u32 cia, u32 dsisr);
 void ppc_alignment_exception(CPUState* cpu, u32 ea, u32 cia);
 u32 ppc_mftb(CPUState* cpu, u16 tbr, u32 cia);
+u32 ppc_mfspr(CPUState* cpu, u16 spr, u32 cia);
+void ppc_mtspr(CPUState* cpu, u16 spr, u32 value, u32 cia);
 void ppc_rfi(CPUState* cpu, u32 cia);
 void ppc_dcbz_l(CPUState* cpu, u32 ea, u32 cia);
 void ppc_psq_load(CPUState* cpu, u8 frD, u32 ea, bool w, u8 gqr, bool indexed, u32 cia);

@@ -81,9 +81,7 @@ built against a different ABI rather than loading it wrong.
    ninja -C build dolphin-emu-nogui
    ```
 
-2. Package a module. For Super Mario Strikers, follow
-   [StrikersRecomp](https://github.com/aharonahdoot/StrikersRecomp) and run its
-   `tools/package_module.sh`. For any other game, see
+2. Package a module. To build a native module, follow the instructions in
    [module-template/](module-template/README.md).
 
 3. Run with the StaticRecomp core:

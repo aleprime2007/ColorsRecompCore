@@ -110,7 +110,6 @@ private:
   static void HookExternalWrite(CPUState* cpu, u32 ea, u64 value, u8 size);
   static u32 HookExternalRead32(CPUState* cpu, u32 ea, u8 rid);
   static void HookExternalWrite32(CPUState* cpu, u32 ea, u32 value, u8 rid);
-  static void* HookExternalPointer(CPUState* cpu, u32 ea, u32 size);
   static void HookInstructionFallback(CPUState* cpu, u32 raw, u32 cia);
 
   // Keep Dolphin's MSR-derived state (translation mode, feature flags) in step

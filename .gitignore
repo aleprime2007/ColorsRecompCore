@@ -46,3 +46,11 @@ CMakeLists.txt.user
 
 # clangd cache for Neovim
 .cache/clangd
+
+# Local recomp build noise, logs, and modules
+*.log
+*.dylib
+*.so
+*.dll
+[Bb]uild*/
+[Bb]inary*/

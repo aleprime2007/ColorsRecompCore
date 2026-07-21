@@ -55,12 +55,13 @@ def main() -> int:
     out_path = Path(sys.argv[4])
 
     header = generated_h.read_text()
-    code_ranges = [
-        (int(a, 16), int(b, 16))
-        for a, b in re.findall(
-            r"address >= (0x[0-9A-Fa-f]+)u && address < (0x[0-9A-Fa-f]+)u", header
-        )
-    ]
+    code_ranges = []
+    for a, b in re.findall(r"address >= (0x[0-9A-Fa-f]+)u && address < (0x[0-9A-Fa-f]+)u", header):
+        code_ranges.append((int(a, 16), int(b, 16)))
+    for base, size in re.findall(r"(?:u32\s+)?offset = address - (0x[0-9A-Fa-f]+)u;\s*if\s*\(offset\s*<\s*(0x[0-9A-Fa-f]+)u", header):
+        b_val = int(base, 16)
+        s_val = int(size, 16)
+        code_ranges.append((b_val, b_val + s_val))
     if not code_ranges:
         print("error: no coverage ranges found in", generated_h, file=sys.stderr)
         return 1

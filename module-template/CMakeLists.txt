@@ -22,10 +22,6 @@ set(GENERATED_DIR "" CACHE PATH "DolRecomp output directory (generated.h, genera
 if(NOT GENERATED_DIR)
   message(FATAL_ERROR "Set -DGENERATED_DIR=<path to DolRecomp output>")
 endif()
-set(DOLRUNTIME_DIR "" CACHE PATH "DolRuntime checkout")
-if(NOT DOLRUNTIME_DIR)
-  message(FATAL_ERROR "Set -DDOLRUNTIME_DIR=<path to DolRuntime checkout>")
-endif()
 set(CHASSIS_ABI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../Source/Core/Core/PowerPC/StaticRecomp"
     CACHE PATH "RecompCore StaticRecomp ABI directory")
 
@@ -49,7 +45,7 @@ file(GLOB CHUNK_SOURCES "${GENERATED_DIR}/chunks/*.c")
 add_library(${MODULE_NAME} SHARED
   module_export.c
   "${MODULE_TABLES}"
-  "${DOLRUNTIME_DIR}/src/core/cpu.c"
+  "${CHASSIS_ABI_DIR}/dolrecomp/cpu.c"
   ${CHUNK_SOURCES})
 
 set_target_properties(${MODULE_NAME} PROPERTIES PREFIX "" OUTPUT_NAME "${MODULE_NAME}")
@@ -59,13 +55,15 @@ target_compile_definitions(${MODULE_NAME} PRIVATE MODULE_GAME_ID="${GAME_ID}")
 
 target_include_directories(${MODULE_NAME} PRIVATE
   "${GENERATED_DIR}"
-  "${DOLRUNTIME_DIR}/include"
+  "${CHASSIS_ABI_DIR}/dolrecomp/cpu"
+  "${CHASSIS_ABI_DIR}/dolrecomp/core"
+  "${CHASSIS_ABI_DIR}/dolrecomp"
   "${CHASSIS_ABI_DIR}"
   "${CMAKE_CURRENT_BINARY_DIR}")
 
 target_link_libraries(${MODULE_NAME} PRIVATE m)
 
-# ThinLTO so the DolRuntime cpu.c helpers inline into the generated chunk
+# ThinLTO so the RecompCore cpu.c helpers inline into the generated chunk
 # call sites; semantics unchanged (no -ffast-math, FP stays bit-exact).
 target_compile_options(${MODULE_NAME} PRIVATE -flto=thin)
 target_link_options(${MODULE_NAME} PRIVATE -flto=thin)

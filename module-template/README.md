@@ -9,15 +9,14 @@ whatever the module doesn't cover.
    right-click the game → Properties → Filesystem → extract `main.dol`.
 2. **Recompile it** with [DolRecomp](https://github.com/aharonahdoot/DolRecomp),
    then apply the output correction pass
-   (`StrikersRecomp/tools/fix_generated.py` works for any DolRecomp output).
+   (`tools/fix_generated.py` from this repository works for any DolRecomp output).
    You end up with a directory containing `generated.h`,
    `generated_smc.txt`, `main.dol`, and `chunks/*.c`.
 3. **Build the module** from this directory:
 
    ```sh
    cmake -B build -DGAME_ID=<disc id> \
-         -DGENERATED_DIR=/path/to/generated \
-         -DDOLRUNTIME_DIR=/path/to/DolRuntime
+         -DGENERATED_DIR=/path/to/generated
    cmake --build build -j
    ```
 

@@ -45,7 +45,6 @@ static bool VerboseCounters()
   return enabled;
 }
 
-constexpr u32 LOCKED_CACHE_BASE = 0xE0000000u;
 
 // Extra interpreter cycles the lockstep shadow may run past native's charged
 // budget to reach native's true block boundary when native undercharged on a
@@ -197,7 +196,6 @@ void StaticRecompCore::Init()
   m_guest.external_write = HookExternalWrite;
   m_guest.external_read32 = HookExternalRead32;
   m_guest.external_write32 = HookExternalWrite32;
-  m_guest.external_pointer = HookExternalPointer;
   m_guest.instruction_fallback = HookInstructionFallback;
   // No host_call: the chassis performs no HLE (Dolphin's hardware model runs
   // every guest function), so the generated per-dispatch ppc_host_call must not
@@ -687,22 +685,6 @@ void StaticRecompCore::HookExternalWrite32(CPUState* cpu, u32 ea, u32 value, u8 
   mmu.Write<u32>(value, ea);
 }
 
-void* StaticRecompCore::HookExternalPointer(CPUState* cpu, u32 ea, u32 size)
-{
-  auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
-  auto& memory = core->m_system.GetMemory();
-  if (ea >= LOCKED_CACHE_BASE && size != 0 &&
-      (ea - LOCKED_CACHE_BASE) + size <= memory.GetL1CacheSize())
-  {
-    return memory.GetL1Cache() + (ea - LOCKED_CACHE_BASE);
-  }
-  // Everything else stays on the per-access MMU hooks: this hook receives
-  // *effective* addresses, and whether one maps to RAM depends on live
-  // MSR/BAT state that only the MMU can answer. Handing out a raw pointer
-  // here would bypass MMIO and translation. (Memory::GetPointerForRange was
-  // considered and rejected for exactly that reason.)
-  return nullptr;
-}
 
 void StaticRecompCore::HookInstructionFallback(CPUState* cpu, u32 raw, u32 cia)
 {

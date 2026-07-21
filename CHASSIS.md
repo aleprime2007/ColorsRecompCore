@@ -40,17 +40,22 @@ moving or deleting the module file. Command line:
 ```
 Every other core ignores it. This is the product kill-switch and the on-demand invariant.
 
-## Packaging a per-game module (one command)
+## Packaging a per-game module
+
+Builds `g<GAMEID>_recomp.<dylib|so>` (ThinLTO, Release) and installs it into
+`<UserDir>/StaticRecompModules/`, where the chassis autoloads it by disc ID.
+To build a module, use the provided `module-template/`:
 
 ```sh
-StrikersRecomp/tools/package_module.sh [USER_DIR]
+cd module-template
+cmake -B build -DGAME_ID=<disc id> -DGENERATED_DIR=/path/to/generated
+cmake --build build --config Release
 ```
-Builds `gG4QE01_recomp.<dylib|so>` (ThinLTO, Release) and installs it into
-`<USER_DIR>/StaticRecompModules/`, where the chassis autoloads it by disc ID. Default
-`USER_DIR` is `<repo>/.tools/dolphin/user`. After packaging, any G4QE01 ISO runs on the
-chassis with just `-C Dolphin.Core.CPUCore=6` (no `STATICRECOMP_MODULE` env).
 
-Module perf: the module is built with **ThinLTO** so the DolRuntime `cpu.c` helpers
+After placing the built module in `<UserDir>/StaticRecompModules/`, any matching ISO runs on the
+chassis with just `-C Dolphin.Core.CPUCore=6`.
+
+Module perf: the module is built with **ThinLTO** so the RecompCore `cpu.c` helpers
 (`mem_read32`/`translate_addr`, the FP & paired-single ops, `ppc_host_call`) inline into
 the generated chunk call sites — the dominant per-op cost was out-of-line helper calls
 across translation units. Semantics are unchanged (no `-ffast-math`); guarded by the
