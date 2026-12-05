@@ -1391,6 +1391,10 @@ void StaticRecompCore::Run()
 
   m_guest.ram = memory.GetRAM();
   m_guest.ram_size = memory.GetRamSizeReal();
+  // Alias the guest MEM2 window onto Dolphin's EXRAM so native loads/stores and
+  // hardware DMA (disc, DSP, ...) share the same backing bytes.
+  m_guest.mem2 = memory.GetEXRAM();
+  m_guest.mem2_size = memory.GetExRamSizeReal();
 
   while (*state_ptr == CPU::State::Running)
   {
