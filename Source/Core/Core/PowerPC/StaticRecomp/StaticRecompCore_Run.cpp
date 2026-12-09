@@ -28,8 +28,23 @@ void StaticRecompCore::Run()
   const CPU::State* state_ptr = m_system.GetCPU().GetStatePtr();
 
   m_guest.ram = memory.GetRAM();
-  m_guest.ram_size = memory.GetRamSizeReal();
   m_guest.exram = memory.GetEXRAM();
+
+  // Recompiled guest memory accesses are direct host loads/stores, not
+  // interpreter calls.  Back them with Dolphin's 4 GiB fastmem arena when it
+  // is available: that reservation maps MEM1 and MEM2 at their PPC physical
+  // offsets, so the module's address translation becomes a plain virtual
+  // memory access into one mapping instead of two standalone views.  The
+  // arena maps the same shared pages as GetRAM()/GetEXRAM(), so guest and
+  // emulated hardware remain coherent.  If the reservation cannot be made,
+  // fall back to the standalone views.
+  if (memory.GetPhysicalBase() || memory.InitFastmemArena())
+  {
+    m_guest.ram = memory.GetPhysicalBase();
+    m_guest.exram = memory.GetPhysicalBase() + 0x10000000u;
+  }
+
+  m_guest.ram_size = memory.GetRamSizeReal();
   m_guest.exram_size = memory.GetExRamSizeReal();
   InitLookupTable(m_guest.ram_size, m_guest.exram_size);
 
