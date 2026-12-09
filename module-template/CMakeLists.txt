@@ -59,7 +59,10 @@ add_library(${MODULE_NAME} SHARED
 set_target_properties(${MODULE_NAME} PROPERTIES PREFIX "" OUTPUT_NAME "${MODULE_NAME}" UNITY_BUILD ON)
 set_source_files_properties("${MODULE_TABLES}" PROPERTIES HEADER_FILE_ONLY TRUE GENERATED TRUE)
 
-target_compile_definitions(${MODULE_NAME} PRIVATE MODULE_GAME_ID="${GAME_ID}")
+# DolRecomp's generated.h defaults to the old "cpu/cpu.h" include spelling;
+# GXRuntime has always shipped the header as "core/cpu.h".
+target_compile_definitions(${MODULE_NAME} PRIVATE MODULE_GAME_ID="${GAME_ID}"
+  DOLRECOMP_CPU_HEADER="core/cpu.h")
 
 target_include_directories(${MODULE_NAME} PRIVATE
   "${GENERATED_DIR}"
@@ -69,7 +72,16 @@ target_include_directories(${MODULE_NAME} PRIVATE
 
 target_link_libraries(${MODULE_NAME} PRIVATE m)
 
-# ThinLTO so the GXRuntime cpu.c helpers inline into the generated chunk
-# call sites; semantics unchanged (no -ffast-math, FP stays bit-exact).
-target_compile_options(${MODULE_NAME} PRIVATE -flto=thin -fvisibility=hidden)
-target_link_options(${MODULE_NAME} PRIVATE -flto=thin)
+# LTO lets the GXRuntime cpu.c helpers inline into the generated chunk call
+# sites; semantics are unchanged (no -ffast-math, FP stays bit-exact).
+# Clang has ThinLTO; GCC uses its WHOPR implementation via -flto=auto.
+if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+  set(RECOMPCORE_LTO_FLAG "-flto=thin")
+elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+  set(RECOMPCORE_LTO_FLAG "-flto=auto")
+else()
+  set(RECOMPCORE_LTO_FLAG "")
+endif()
+target_compile_options(${MODULE_NAME} PRIVATE ${RECOMPCORE_LTO_FLAG}
+  -ffp-contract=off -fno-fast-math -fvisibility=hidden)
+target_link_options(${MODULE_NAME} PRIVATE ${RECOMPCORE_LTO_FLAG})

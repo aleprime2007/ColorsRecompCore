@@ -55,16 +55,25 @@ def main() -> int:
     out_path = Path(sys.argv[4])
 
     header = generated_h.read_text()
-    code_ranges = [
+    code_ranges = {
         (int(a, 16), int(b, 16))
         for a, b in re.findall(
             r"address >= (0x[0-9A-Fa-f]+)u && address < (0x[0-9A-Fa-f]+)u", header
         )
-    ]
+    }
+    # Dispatchers that accumulate many chunks use an offset guard instead:
+    #   u32 offset = address - 0xSTARTu;
+    #   if (offset < 0xSIZEu ...) { ... chunk_functions[offset >> 2] ... }
+    for a, size in re.findall(
+        r"u32 offset = address - (0x[0-9A-Fa-f]+)u;\s*\n\s*if \(offset < (0x[0-9A-Fa-f]+)u",
+        header,
+    ):
+        start = int(a, 16)
+        code_ranges.add((start, start + int(size, 16)))
+    code_ranges = sorted(code_ranges)
     if not code_ranges:
         print("error: no coverage ranges found in", generated_h, file=sys.stderr)
         return 1
-    code_ranges.sort()
 
     # Chunk table: one range per generated func_XXXXXXXX translation unit.
     # A chunk is the demotion granule for the chassis SMC guard: an icache

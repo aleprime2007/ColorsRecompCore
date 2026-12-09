@@ -179,16 +179,17 @@ static s32 gqr_scale(u32 value) {
     return sign_extend(value & 0x3Fu, 6);
 }
 
+/* Indexed by the low three GQR type bits. */
+static const u8 s_psq_type_size[8] = {4, 0, 0, 0, 1, 2, 1, 2};
 
-static u32 psq_type_size(u8 type) {
-    switch (type) {
-    case 0: return 4;
-    case 4:
-    case 6: return 1;
-    case 5:
-    case 7: return 2;
-    default: return 0;
-    }
+/* Exact 2^scale without a libm call.  GQR scales are six-bit signed, so every
+ * result lies inside the normal float/double exponent range. */
+static f32 psq_scale_f32(s32 scale) {
+    return f32_value((u32)(scale + 127) << 23);
+}
+
+static f64 psq_scale_f64(s32 scale) {
+    return f64_value((u64)(scale + 1023) << 52);
 }
 
 /* Quantized load/store semantics mirror Dolphin's interpreter (the chassis
@@ -204,7 +205,7 @@ static u32 psq_type_size(u8 type) {
 static f64 psq_dequant(f64 value, s32 scale) {
     if (scale == 0)
         return (f64)(f32)value;
-    return (f64)(f32)ldexp(value, -scale);
+    return (f64)(f32)(value * psq_scale_f64(-scale));
 }
 
 static f64 psq_load_value(CPUState* cpu, u32 ea, u8 type, s32 scale) {
@@ -224,8 +225,8 @@ static f64 psq_load_value(CPUState* cpu, u32 ea, u8 type, s32 scale) {
     }
 }
 
-static s64 psq_quantize_int(f64 value, s64 min_value, s64 max_value, s32 scale) {
-    f32 conv = (f32)value * ldexpf(1.0f, scale);
+static s64 psq_quantize_int(f64 value, f32 multiplier, s64 min_value, s64 max_value) {
+    f32 conv = (f32)value * multiplier;
     if (isnan(conv))
         return 0;
     if (conv <= (f32)min_value)
@@ -235,23 +236,46 @@ static s64 psq_quantize_int(f64 value, s64 min_value, s64 max_value, s32 scale) 
     return (s64)conv;
 }
 
-static void psq_store_value(CPUState* cpu, u32 ea, u8 type, s32 scale, f64 value) {
+/* Store both lanes under one type dispatch, so the GQR switch, the scale
+ * multiplier and the min/max constants are resolved once per instruction
+ * instead of once per lane. */
+static void psq_store_pair(CPUState* cpu, u32 ea, u8 type, s32 scale, f64 lane0,
+                           f64 lane1, bool w) {
     switch (type) {
     case 0:
-        mem_write32(cpu, ea, convert_to_single_ftz(f64_bits(value)));
+        mem_write32(cpu, ea, convert_to_single_ftz(f64_bits(lane0)));
+        if (!w)
+            mem_write32(cpu, ea + 4u, convert_to_single_ftz(f64_bits(lane1)));
         break;
-    case 4:
-        mem_write8(cpu, ea, (u8)psq_quantize_int(value, 0, 255, scale));
+    case 4: {
+        const f32 multiplier = psq_scale_f32(scale);
+        mem_write8(cpu, ea, (u8)psq_quantize_int(lane0, multiplier, 0, 255));
+        if (!w)
+            mem_write8(cpu, ea + 1u, (u8)psq_quantize_int(lane1, multiplier, 0, 255));
         break;
-    case 5:
-        mem_write16(cpu, ea, (u16)psq_quantize_int(value, 0, 65535, scale));
+    }
+    case 5: {
+        const f32 multiplier = psq_scale_f32(scale);
+        mem_write16(cpu, ea, (u16)psq_quantize_int(lane0, multiplier, 0, 65535));
+        if (!w)
+            mem_write16(cpu, ea + 2u, (u16)psq_quantize_int(lane1, multiplier, 0, 65535));
         break;
-    case 6:
-        mem_write8(cpu, ea, (u8)(s8)psq_quantize_int(value, -128, 127, scale));
+    }
+    case 6: {
+        const f32 multiplier = psq_scale_f32(scale);
+        mem_write8(cpu, ea, (u8)(s8)psq_quantize_int(lane0, multiplier, -128, 127));
+        if (!w)
+            mem_write8(cpu, ea + 1u, (u8)(s8)psq_quantize_int(lane1, multiplier, -128, 127));
         break;
-    case 7:
-        mem_write16(cpu, ea, (u16)(s16)psq_quantize_int(value, -32768, 32767, scale));
+    }
+    case 7: {
+        const f32 multiplier = psq_scale_f32(scale);
+        mem_write16(cpu, ea, (u16)(s16)psq_quantize_int(lane0, multiplier, -32768, 32767));
+        if (!w)
+            mem_write16(cpu, ea + 2u,
+                        (u16)(s16)psq_quantize_int(lane1, multiplier, -32768, 32767));
         break;
+    }
     }
 }
 
@@ -270,7 +294,7 @@ bool ppc_psq_load(CPUState* cpu, u8 frD, u32 ea, bool w, u8 gqr_index, bool inde
     u32 gqr = cpu->gqr[gqr_index & 7u];
     s32 scale = gqr_scale(gqr >> 24);
     u8 type = (u8)((gqr >> 16) & 7u);
-    u32 size = psq_type_size(type);
+    u32 size = s_psq_type_size[type];
     if (size == 0) { /* invalid GQR type: both lanes read as 0.0 */
         cpu->fpr[frD] = 0.0;
         cpu->ps1[frD] = 0.0;
@@ -289,13 +313,10 @@ bool ppc_psq_store(CPUState* cpu, u8 frS, u32 ea, bool w, u8 gqr_index, bool ind
     u32 gqr = cpu->gqr[gqr_index & 7u];
     s32 scale = gqr_scale(gqr >> 8);
     u8 type = (u8)(gqr & 7u);
-    u32 size = psq_type_size(type);
-    if (size == 0) /* invalid GQR type: nothing is stored */
+    if (s_psq_type_size[type] == 0) /* invalid GQR type: nothing is stored */
         return true;
 
-    psq_store_value(cpu, ea, type, scale, cpu->fpr[frS]);
-    if (!w)
-        psq_store_value(cpu, ea + size, type, scale, cpu->ps1[frS]);
+    psq_store_pair(cpu, ea, type, scale, cpu->fpr[frS], cpu->ps1[frS], w);
     return true;
 }
 

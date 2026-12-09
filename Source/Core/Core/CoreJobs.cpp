@@ -5,6 +5,7 @@
 #include "Core/Host.h"
 #include "Core/System.h"
 
+#include <atomic>
 #include <mutex>
 #include <queue>
 #include <functional>

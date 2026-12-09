@@ -363,4 +363,21 @@ void ppc_tlbie(CPUState* cpu, u32 ea, u32 cia);
 void ppc_fpscr_updated(CPUState* cpu);
 void ppc_memory_fence(void);
 
+/* DolRecomp output calls the *_inline spelling for these three helpers.  The
+ * implementations live in cpu.c; forwarding keeps older generated code
+ * compiling against this runtime without changing semantics. */
+static inline bool ppc_fp_available_inline(CPUState* cpu, u32 cia) {
+    return ppc_fp_available(cpu, cia);
+}
+
+static inline bool ppc_psq_load_inline(CPUState* cpu, u8 frD, u32 ea, bool w,
+                                       u8 gqr, bool indexed, u32 cia) {
+    return ppc_psq_load(cpu, frD, ea, w, gqr, indexed, cia);
+}
+
+static inline bool ppc_psq_store_inline(CPUState* cpu, u8 frS, u32 ea, bool w,
+                                        u8 gqr, bool indexed, u32 cia) {
+    return ppc_psq_store(cpu, frS, ea, w, gqr, indexed, cia);
+}
+
 #endif /* DOLRECOMP_CPU_H */
