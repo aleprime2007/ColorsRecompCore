@@ -74,7 +74,7 @@ public:
   // Use this to convert a whole native EFB rect to backbuffer coordinates
   MathUtil::Rectangle<int> ConvertEFBRectangle(const MathUtil::Rectangle<int>& rc) const;
 
-  unsigned int GetEFBScale() const;
+  float GetEFBScale() const;
 
   // Use this to upscale native EFB coordinates to IDEAL internal resolution
   int EFBToScaledX(int x) const;
@@ -194,7 +194,12 @@ protected:
   void DoLoadState(PointerWrap& p);
   void DoSaveState(PointerWrap& p);
 
+  // m_efb_scale is the representative scale reported to the rest of the
+  // renderer. The X/Y variants are the exact ratios used for coordinate
+  // conversion; they differ when the EFB is sized to the window exactly.
   float m_efb_scale = 1.0f;
+  float m_efb_scale_x = 1.0f;
+  float m_efb_scale_y = 1.0f;
   PixelFormat m_prev_efb_format;
 
   std::unique_ptr<AbstractTexture> m_efb_color_texture;

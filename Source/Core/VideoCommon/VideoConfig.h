@@ -18,6 +18,10 @@
 #include "VideoCommon/VideoCommon.h"
 
 constexpr int EFB_SCALE_AUTO_INTEGRAL = 0;
+// Renders the EFB at exactly the size of the aspect-corrected draw rectangle
+// (i.e. the window area the game is presented into), instead of a fixed
+// integer multiple of the native 640x528 resolution.
+constexpr int EFB_SCALE_EXACT_WINDOW = -1;
 
 enum class AspectMode : int
 {

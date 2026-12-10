@@ -79,7 +79,7 @@ static void TryToSnapToXFBSize(int& width, int& height, int xfb_width, int xfb_h
   // The reason why the threshold is 1 pixel (per internal resolution multiplier) is because of
   // minor inaccuracies of the VI aspect ratio (and because some resolutions are rounded
   // while other are floored).
-  const unsigned int efb_scale = g_framebuffer_manager->GetEFBScale();
+  const float efb_scale = g_framebuffer_manager->GetEFBScale();
   const unsigned int pixel_difference_width = std::abs(width - xfb_width);
   const unsigned int pixel_difference_height = std::abs(height - xfb_height);
   // We ignore this if there's an offset on both hor and ver size,
@@ -353,10 +353,14 @@ void Presenter::OnBackbufferSet(bool size_changed, bool is_first_set)
 
   // Automatically update the resolution scale if the window size changed,
   // or if the game XFB resolution changed.
-  if (size_changed && !is_first_set && g_ActiveConfig.iEFBScale == EFB_SCALE_AUTO_INTEGRAL &&
-      m_auto_resolution_scale != AutoIntegralScale())
+  if (size_changed && !is_first_set)
   {
-    g_framebuffer_manager->RecreateEFBFramebuffer(g_ActiveConfig.iEFBScale);
+    if (g_ActiveConfig.iEFBScale == EFB_SCALE_EXACT_WINDOW ||
+        (g_ActiveConfig.iEFBScale == EFB_SCALE_AUTO_INTEGRAL &&
+         m_auto_resolution_scale != AutoIntegralScale()))
+    {
+      g_framebuffer_manager->RecreateEFBFramebuffer(g_ActiveConfig.iEFBScale);
+    }
   }
   if (size_changed || is_first_set)
   {
@@ -434,7 +438,7 @@ MathUtil::Rectangle<int> Presenter::GetCustomCrop(const MathUtil::Rectangle<int>
 
   const int uncropped_source_width = rect.GetWidth();
   const int uncropped_source_height = rect.GetHeight();
-  const int efb_scale = g_framebuffer_manager->GetEFBScale();
+  const int efb_scale = static_cast<int>(std::lround(g_framebuffer_manager->GetEFBScale()));
 
   // Determine amount of pixels to crop from the source rect.
   const int source_crop_left =

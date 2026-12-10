@@ -3116,7 +3116,8 @@ void TextureCacheBase::ApplyMaterialToCacheEntry(const VideoCommon::MaterialReso
   uniforms.source_layer = 0;
   uniforms.time = 0;
   uniforms.graphics_api = static_cast<s32>(g_backend_info.api_type);
-  uniforms.efb_scale = g_framebuffer_manager->GetEFBScale();
+  uniforms.efb_scale =
+      static_cast<u32>(std::lround(g_framebuffer_manager->GetEFBScale()));
 
   Common::UniqueBuffer<u8> uniform_buffer(custom_uniforms.size() + sizeof(uniforms));
   std::memcpy(uniform_buffer.data(), &uniforms, sizeof(uniforms));

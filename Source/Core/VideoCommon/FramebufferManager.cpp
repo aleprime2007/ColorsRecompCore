@@ -3,6 +3,8 @@
 
 #include "VideoCommon/FramebufferManager.h"
 
+#include <algorithm>
+#include <cmath>
 #include <fmt/format.h>
 #include <memory>
 
@@ -185,44 +187,93 @@ FramebufferManager::ConvertEFBRectangle(const MathUtil::Rectangle<int>& rc) cons
   return result;
 }
 
-unsigned int FramebufferManager::GetEFBScale() const
+float FramebufferManager::GetEFBScale() const
 {
   return m_efb_scale;
 }
 
 int FramebufferManager::EFBToScaledX(int x) const
 {
-  return x * static_cast<int>(m_efb_scale);
+  return static_cast<int>(std::lround(static_cast<float>(x) * m_efb_scale_x));
 }
 
 int FramebufferManager::EFBToScaledY(int y) const
 {
-  return y * static_cast<int>(m_efb_scale);
+  return static_cast<int>(std::lround(static_cast<float>(y) * m_efb_scale_y));
 }
 
 float FramebufferManager::EFBToScaledXf(float x) const
 {
-  return x * ((float)GetEFBWidth() / (float)EFB_WIDTH);
+  return x * m_efb_scale_x;
 }
 
 float FramebufferManager::EFBToScaledYf(float y) const
 {
-  return y * ((float)GetEFBHeight() / (float)EFB_HEIGHT);
+  return y * m_efb_scale_y;
 }
 
 std::tuple<u32, u32> FramebufferManager::CalculateTargetSize(int efb_scale)
 {
+  const u32 max_size = g_backend_info.MaxTextureSize;
+
+  if (efb_scale == EFB_SCALE_EXACT_WINDOW)
+  {
+    // Match the aspect-corrected draw rectangle exactly. The presenter's target
+    // rectangle is the area the game is actually presented into, so this keeps
+    // the internal render target 1:1 with the visible image and lets the
+    // existing letterboxing/cropping logic stay in charge.
+    int target_width = 0;
+    int target_height = 0;
+    if (g_presenter)
+    {
+      const MathUtil::Rectangle<int>& target = g_presenter->GetTargetRectangle();
+      target_width = target.GetWidth();
+      target_height = target.GetHeight();
+    }
+
+    if (target_width <= 0 || target_height <= 0)
+    {
+      // The draw rectangle is not known until the first backbuffer is set.
+      // Start at native resolution and let the presenter recreate us.
+      target_width = static_cast<int>(EFB_WIDTH);
+      target_height = static_cast<int>(EFB_HEIGHT);
+    }
+
+    u32 new_efb_width = static_cast<u32>(target_width);
+    u32 new_efb_height = static_cast<u32>(target_height);
+
+    // Keep the texture within the backend limit, preserving the aspect ratio.
+    if (new_efb_width > max_size || new_efb_height > max_size)
+    {
+      const float ratio = std::min(static_cast<float>(max_size) / new_efb_width,
+                                   static_cast<float>(max_size) / new_efb_height);
+      new_efb_width = std::max(1u, static_cast<u32>(std::lround(new_efb_width * ratio)));
+      new_efb_height = std::max(1u, static_cast<u32>(std::lround(new_efb_height * ratio)));
+    }
+
+    m_efb_scale_x = static_cast<float>(new_efb_width) / static_cast<float>(EFB_WIDTH);
+    m_efb_scale_y = static_cast<float>(new_efb_height) / static_cast<float>(EFB_HEIGHT);
+    // Used by the non-coordinate paths (mip LOD bias, point size, "is scaled"
+    // checks). The actual coordinate conversion uses the X/Y ratios.
+    m_efb_scale = std::max(m_efb_scale_x, m_efb_scale_y);
+    return std::make_tuple(new_efb_width, new_efb_height);
+  }
+
   if (efb_scale == EFB_SCALE_AUTO_INTEGRAL)
     m_efb_scale = g_presenter->AutoIntegralScale();
   else
     m_efb_scale = efb_scale;
 
-  const u32 max_size = g_backend_info.MaxTextureSize;
   if (max_size < EFB_WIDTH * m_efb_scale)
     m_efb_scale = max_size / EFB_WIDTH;
 
-  u32 new_efb_width = std::max(EFB_WIDTH * static_cast<int>(m_efb_scale), 1u);
-  u32 new_efb_height = std::max(EFB_HEIGHT * static_cast<int>(m_efb_scale), 1u);
+  const int integer_scale = std::max(static_cast<int>(m_efb_scale), 1);
+  m_efb_scale = static_cast<float>(integer_scale);
+  m_efb_scale_x = m_efb_scale;
+  m_efb_scale_y = m_efb_scale;
+
+  u32 new_efb_width = std::max(EFB_WIDTH * integer_scale, 1u);
+  u32 new_efb_height = std::max(EFB_HEIGHT * integer_scale, 1u);
 
   return std::make_tuple(new_efb_width, new_efb_height);
 }
