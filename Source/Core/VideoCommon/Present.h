@@ -189,10 +189,8 @@ private:
   // rendered destroys render targets and texture cache entries that frame is
   // still using, which shows up as partially rendered frames (the 3D scene
   // flickers while the on-screen UI stays visible). Instead, remember the
-  // request and apply it at the start of a later frame, once resizing has
-  // settled.
+  // request and apply it at the start of the next frame.
   bool m_efb_resize_pending = false;
-  TimePoint m_efb_resize_time{};
 
   // Updates state for the SmoothEarlyPresentation setting if enabled.
   // Returns the desired presentation time regardless.

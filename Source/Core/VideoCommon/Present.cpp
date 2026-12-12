@@ -24,8 +24,6 @@
 #include "VideoCommon/VideoEvents.h"
 #include "VideoCommon/Widescreen.h"
 
-#include <chrono>
-
 std::unique_ptr<VideoCommon::Presenter> g_presenter;
 
 namespace VideoCommon
@@ -363,12 +361,10 @@ void Presenter::OnBackbufferSet(bool size_changed, bool is_first_set)
   {
     if (g_ActiveConfig.iEFBScale == EFB_SCALE_EXACT_WINDOW)
     {
-      // Defer the resize to the start of a frame and wait for the window to stop
-      // changing size first. Doing it here would recreate the EFB while the current
-      // frame is still being rendered, losing part of it, and doing it on every
-      // configure event makes that flicker for the whole duration of a drag.
+      // Defer the resize to the start of the next frame. Doing it here would
+      // recreate the EFB while the current frame is still being rendered,
+      // losing part of it.
       m_efb_resize_pending = true;
-      m_efb_resize_time = Clock::now();
     }
     else if (g_ActiveConfig.iEFBScale == EFB_SCALE_AUTO_INTEGRAL &&
              m_auto_resolution_scale != AutoIntegralScale())
@@ -386,22 +382,12 @@ void Presenter::ApplyPendingEFBResize()
 {
   if (!m_efb_resize_pending)
     return;
+  m_efb_resize_pending = false;
 
   // The user may have switched to a fixed resolution in the meantime.
   if (g_ActiveConfig.iEFBScale != EFB_SCALE_EXACT_WINDOW)
-  {
-    m_efb_resize_pending = false;
-    return;
-  }
-
-  // Only resize once the window has kept its size for a moment, so dragging an
-  // edge still renders with the previous EFB (scaled by the presenter) instead
-  // of rebuilding the framebuffer for every intermediate size.
-  static constexpr auto settle_time = std::chrono::milliseconds(200);
-  if (Clock::now() - m_efb_resize_time < settle_time)
     return;
 
-  m_efb_resize_pending = false;
   g_framebuffer_manager->RecreateEFBFramebuffer(EFB_SCALE_EXACT_WINDOW);
 }
 
