@@ -89,6 +89,13 @@ bool PlatformX11::Init()
 
   m_window = XCreateSimpleWindow(m_display, DefaultRootWindow(m_display), m_window_x, m_window_y,
                                  m_window_width, m_window_height, 0, 0, BlackPixel(m_display, 0));
+  // Keep the last presented frame while the window is being resized.  With the
+  // default ForgetGravity, X discards the window contents on every configure
+  // and paints the background until the render thread presents again, which
+  // shows up as a black flash (or constant flicker while dragging).
+  XSetWindowAttributes window_attributes{};
+  window_attributes.bit_gravity = NorthWestGravity;
+  XChangeWindowAttributes(m_display, m_window, CWBitGravity, &window_attributes);
   XSelectInput(m_display, m_window, StructureNotifyMask | KeyPressMask | FocusChangeMask);
   Atom wmProtocols[1];
   wmProtocols[0] = XInternAtom(m_display, "WM_DELETE_WINDOW", True);
