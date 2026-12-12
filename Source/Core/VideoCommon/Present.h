@@ -118,6 +118,10 @@ private:
 
   void OnBackBufferSizeChanged();
 
+  // Resizes the EFB framebuffer if an exact-window resize request is pending and
+  // the window has stopped changing size. Called at the start of a frame.
+  void ApplyPendingEFBResize();
+
   // Scales a raw XFB resolution to the target (display) aspect ratio,
   // also accounting for crop and other minor adjustments
   std::tuple<int, int> CalculateOutputDimensions(int width, int height,
@@ -179,6 +183,16 @@ private:
 
   Common::EventHook m_config_changed;
   Common::EventHook m_end_field_hook;
+  Common::EventHook m_before_frame_hook;
+
+  // Deferred exact-window EFB resize. Recreating the EFB while a frame is being
+  // rendered destroys render targets and texture cache entries that frame is
+  // still using, which shows up as partially rendered frames (the 3D scene
+  // flickers while the on-screen UI stays visible). Instead, remember the
+  // request and apply it at the start of a later frame, once resizing has
+  // settled.
+  bool m_efb_resize_pending = false;
+  TimePoint m_efb_resize_time{};
 
   // Updates state for the SmoothEarlyPresentation setting if enabled.
   // Returns the desired presentation time regardless.
