@@ -6,10 +6,13 @@
 // more msvc shit fuck msvc
 #if defined(_MSC_VER)
 #define GXRUNTIME_ALWAYS_INLINE __forceinline
+#define GXRUNTIME_PUBLIC
 #elif defined(__GNUC__) || defined(__clang__)
 #define GXRUNTIME_ALWAYS_INLINE inline __attribute__((always_inline))
+#define GXRUNTIME_PUBLIC __attribute__((visibility("default")))
 #else
 #define GXRUNTIME_ALWAYS_INLINE inline
+#define GXRUNTIME_PUBLIC
 #endif
 
 // Minimal CPU support ABI for generated code and CPU tests.
