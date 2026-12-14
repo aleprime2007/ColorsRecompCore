@@ -239,8 +239,14 @@ std::tuple<u32, u32> FramebufferManager::CalculateTargetSize(int efb_scale)
       target_height = static_cast<int>(EFB_HEIGHT);
     }
 
-    u32 new_efb_width = static_cast<u32>(target_width);
-    u32 new_efb_height = static_cast<u32>(target_height);
+    // Scale the internal resolution independently of the window size. The
+    // presenter still stretches the result across the full draw rectangle.
+    const float resolution_scale =
+        std::clamp(g_ActiveConfig.fEFBScaleMultiplier, 0.1f, 8.0f);
+    u32 new_efb_width = static_cast<u32>(
+        std::max(1l, std::lround(static_cast<float>(target_width) * resolution_scale)));
+    u32 new_efb_height = static_cast<u32>(
+        std::max(1l, std::lround(static_cast<float>(target_height) * resolution_scale)));
 
     // Keep the texture within the backend limit, preserving the aspect ratio.
     if (new_efb_width > max_size || new_efb_height > max_size)

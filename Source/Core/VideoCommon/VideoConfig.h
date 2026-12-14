@@ -222,6 +222,10 @@ struct VideoConfig final
   u32 iMultisamples = 0;
   bool bSSAA = false;
   int iEFBScale = 0;
+  // Multiplier applied to the exact-window EFB size. 1.0 renders at the
+  // window's draw-rectangle size; values below/above scale the internal
+  // resolution down/up while the presented image keeps filling the window.
+  float fEFBScaleMultiplier = 1.0f;
   TextureFilteringMode texture_filtering_mode = TextureFilteringMode::Default;
   OutputResamplingMode output_resampling_mode = OutputResamplingMode::Default;
   AnisotropicFilteringMode iMaxAnisotropy = AnisotropicFilteringMode::Default;
