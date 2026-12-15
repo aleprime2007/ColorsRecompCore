@@ -96,15 +96,14 @@ void Configuration::GenerateTexture(const Common::IniFile& file,
   {
     auto* sec = file.GetSection(controller_name);
     if (!sec)
-    {
       continue;
-    }
 
+    // A controller with no configured device (common for the recompiled
+    // runner, which binds fully-qualified SDL expressions) should still match
+    // a pack's wildcard device entry instead of skipping the texture.
     std::string device_name;
     if (!sec->Get("Device", &device_name))
-    {
-      continue;
-    }
+      device_name.clear();
 
     auto emulated_controls_iter = texture_data.m_emulated_controllers.find(controller_name);
     if (emulated_controls_iter == texture_data.m_emulated_controllers.end())
