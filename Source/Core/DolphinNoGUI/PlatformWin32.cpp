@@ -38,12 +38,20 @@ private:
   void UpdateWindowPosition();
   void ProcessEvents();
 
+  void SetFullscreen(bool fullscreen);
+  void ToggleFullscreen() { SetFullscreen(!m_window_fullscreen); }
+
   HWND m_hwnd{};
 
   int m_window_x = Config::Get(Config::MAIN_RENDER_WINDOW_XPOS);
   int m_window_y = Config::Get(Config::MAIN_RENDER_WINDOW_YPOS);
   int m_window_width = Config::Get(Config::MAIN_RENDER_WINDOW_WIDTH);
   int m_window_height = Config::Get(Config::MAIN_RENDER_WINDOW_HEIGHT);
+
+  // Windowed geometry saved while the render window is fullscreen.
+  RECT m_windowed_rect{};
+  LONG_PTR m_windowed_style = 0;
+  LONG_PTR m_windowed_ex_style = 0;
 };
 
 PlatformWin32::~PlatformWin32()
@@ -99,9 +107,10 @@ bool PlatformWin32::Init()
   if (!RegisterRenderWindowClass() || !CreateRenderWindow())
     return false;
 
-  // TODO: Enter fullscreen if enabled.
+  // Enter fullscreen if enabled.
   if (Config::Get(Config::MAIN_FULLSCREEN))
   {
+    SetFullscreen(true);
     ProcessEvents();
   }
 
@@ -110,6 +119,45 @@ bool PlatformWin32::Init()
 
   UpdateWindowPosition();
   return true;
+}
+
+void PlatformWin32::SetFullscreen(bool fullscreen)
+{
+  if (fullscreen == m_window_fullscreen)
+    return;
+
+  if (fullscreen)
+  {
+    // Remember the windowed geometry so leaving fullscreen can restore it.
+    m_windowed_style = GetWindowLongPtr(m_hwnd, GWL_STYLE);
+    m_windowed_ex_style = GetWindowLongPtr(m_hwnd, GWL_EXSTYLE);
+    if (!GetWindowRect(m_hwnd, &m_windowed_rect))
+      return;
+
+    MONITORINFO monitor_info = {};
+    monitor_info.cbSize = sizeof(monitor_info);
+    const HMONITOR monitor = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
+    if (!monitor || !GetMonitorInfo(monitor, &monitor_info))
+      return;
+
+    const RECT& monitor_rect = monitor_info.rcMonitor;
+    SetWindowLongPtr(m_hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+    SetWindowLongPtr(m_hwnd, GWL_EXSTYLE, m_windowed_ex_style & ~WS_EX_CLIENTEDGE);
+    SetWindowPos(m_hwnd, HWND_TOP, monitor_rect.left, monitor_rect.top,
+                 monitor_rect.right - monitor_rect.left, monitor_rect.bottom - monitor_rect.top,
+                 SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+  }
+  else
+  {
+    SetWindowLongPtr(m_hwnd, GWL_STYLE, m_windowed_style);
+    SetWindowLongPtr(m_hwnd, GWL_EXSTYLE, m_windowed_ex_style);
+    SetWindowPos(m_hwnd, HWND_TOP, m_windowed_rect.left, m_windowed_rect.top,
+                 m_windowed_rect.right - m_windowed_rect.left,
+                 m_windowed_rect.bottom - m_windowed_rect.top,
+                 SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+  }
+
+  m_window_fullscreen = fullscreen;
 }
 
 void PlatformWin32::SetTitle(const std::string& string)
@@ -197,7 +245,16 @@ LRESULT PlatformWin32::WndProc(const HWND hwnd, const UINT msg, const WPARAM wPa
   }
   break;
 
+  case WM_SYSKEYDOWN:
   case WM_KEYDOWN:
+    // Alt+Enter toggles fullscreen, matching the X11 platform.  Ignore
+    // auto-repeat so holding the keys does not flicker between modes.
+    if (wParam == VK_RETURN && (GetKeyState(VK_MENU) & 0x8000) != 0 &&
+        (lParam & (1 << 30)) == 0)
+    {
+      platform->ToggleFullscreen();
+      return 0;
+    }
     if (wParam == VK_ESCAPE)
       platform->RequestShutdown();
     break;
