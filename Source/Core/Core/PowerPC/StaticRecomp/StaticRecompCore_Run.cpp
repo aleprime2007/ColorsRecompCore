@@ -62,9 +62,28 @@ void StaticRecompCore::Run()
     core_timing.Advance();
     const std::string current_game_id = SConfig::GetInstance().GetGameID();
     m_module_active = m_module && (current_game_id.empty() || current_game_id == m_module->game_id);
+    // Physical-mode guest code (for example an rfi into a MEM1 address with
+    // translation off) uses 0x0xxxxxxx; the module's text is described at the
+    // cached 0x8xxxxxxx alias.
+    if (m_module_active && ppc.pc < 0x80000000u && !DispatchableAt(ppc.pc))
+    {
+      const u32 cached = ppc.pc | 0x80000000u;
+      if (DispatchableAt(cached))
+      {
+        ppc.pc = cached;
+      }
+    }
 
     do
     {
+      if (m_module_active && ppc.pc < 0x80000000u && !DispatchableAt(ppc.pc))
+      {
+        const u32 cached = ppc.pc | 0x80000000u;
+        if (DispatchableAt(cached))
+        {
+          ppc.pc = cached;
+        }
+      }
       // MSR.FP needs no gate here: generated FPU instructions raise the
       // FP-unavailable exception themselves (ppc_fp_available).
       if (m_module_active && DispatchableAt(ppc.pc))
@@ -129,7 +148,13 @@ void StaticRecompCore::Run()
       {
         // SingleStepInner delivers synchronous exceptions itself; external
         // interrupts are delivered at slice start, as in Interpreter::Run.
-        if (m_fallback_jit)
+        // With a static module active, exception vectors in low memory (the
+        // guest OS installs its handler stubs there) and dynamic code (RSO
+        // modules relocated to MEM2) are stepped by the interpreter until
+        // control returns to module-covered code.  Handing those to the
+        // fallback JIT would abandon the static core's guest-state contract.
+        // Without a module the fallback JIT keeps its normal whole-CPU loop.
+        if (m_fallback_jit && !m_module_active)
         {
           m_fallback_jit->Run();
         }

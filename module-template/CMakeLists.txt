@@ -72,13 +72,20 @@ target_include_directories(${MODULE_NAME} PRIVATE
 
 target_link_libraries(${MODULE_NAME} PRIVATE m)
 
+option(RECOMPCORE_ENABLE_LTO
+  "Enable link-time optimization for the generated recomp module" ON)
+
 # LTO lets the GXRuntime cpu.c helpers inline into the generated chunk call
 # sites; semantics are unchanged (no -ffast-math, FP stays bit-exact).
 # Clang has ThinLTO; GCC uses its WHOPR implementation via -flto=auto.
-if(CMAKE_C_COMPILER_ID MATCHES "Clang")
-  set(RECOMPCORE_LTO_FLAG "-flto=thin")
-elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU")
-  set(RECOMPCORE_LTO_FLAG "-flto=auto")
+if(RECOMPCORE_ENABLE_LTO)
+  if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+    set(RECOMPCORE_LTO_FLAG "-flto=thin")
+  elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    set(RECOMPCORE_LTO_FLAG "-flto=auto")
+  else()
+    set(RECOMPCORE_LTO_FLAG "")
+  endif()
 else()
   set(RECOMPCORE_LTO_FLAG "")
 endif()
