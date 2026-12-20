@@ -3,8 +3,6 @@
 
 #include "InputCommon/DynamicInputTextureManager.h"
 
-#include <set>
-
 #include "Common/CommonPaths.h"
 #include "Common/FileSearch.h"
 #include "Common/FileUtil.h"
@@ -24,17 +22,13 @@ void DynamicInputTextureManager::Load()
 {
   m_configuration.clear();
 
-  const std::string& game_id = SConfig::GetInstance().GetGameID();
-  const std::set<std::string> dynamic_input_directories =
-      GetTextureDirectoriesWithGameId(File::GetUserPath(D_DYNAMICINPUT_IDX), game_id);
-
-  for (const auto& dynamic_input_directory : dynamic_input_directories)
+  // Search the whole DynamicInputTextures tree so packs work both directly in the root and in a
+  // legacy game-ID subdirectory.
+  const auto json_files =
+      Common::DoFileSearch(File::GetUserPath(D_DYNAMICINPUT_IDX), ".json", true);
+  for (const auto& file : json_files)
   {
-    const auto json_files = Common::DoFileSearch(dynamic_input_directory, ".json");
-    for (auto& file : json_files)
-    {
-      m_configuration.emplace_back(file);
-    }
+    m_configuration.emplace_back(file);
   }
 }
 

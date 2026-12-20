@@ -5,6 +5,7 @@
 
 #include <fstream>
 #include <map>
+#include <set>
 #include <string>
 
 #include <picojson.h>
@@ -103,14 +104,11 @@ void GraphicsModGroupConfig::Load()
     }
   };
 
-  const std::set<std::string> graphics_mod_user_directories =
-      GetTextureDirectoriesWithGameId(File::GetUserPath(D_GRAPHICSMOD_IDX), m_game_id);
+  // Graphics mods can live directly in Load/GraphicMods or in a legacy game-ID subdirectory;
+  // try_add_mod searches recursively so both layouts are found.
+  try_add_mod(File::GetUserPath(D_GRAPHICSMOD_IDX), GraphicsModConfig::Source::User);
 
-  for (const auto& graphics_mod_directory : graphics_mod_user_directories)
-  {
-    try_add_mod(graphics_mod_directory, GraphicsModConfig::Source::User);
-  }
-
+  // System mods are shared between games, so keep filtering them by game ID.
   const std::set<std::string> graphics_mod_system_directories = GetTextureDirectoriesWithGameId(
       File::GetSysDirectory() + DOLPHIN_SYSTEM_GRAPHICS_MOD_DIR, m_game_id);
 

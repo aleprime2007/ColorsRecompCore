@@ -84,9 +84,10 @@ void HiresTexture::Update()
     return;
   }
 
-  const std::string& game_id = SConfig::GetInstance().GetGameID();
-  const std::set<std::string> texture_directories =
-      GetTextureDirectoriesWithGameId(File::GetUserPath(D_HIRESTEXTURES_IDX), game_id);
+  // Search the whole Load/Textures tree. Texture packs can live directly in the root or in a
+  // game-ID subdirectory, and generated dynamic input textures land in their own subdirectory.
+  const std::set<std::string> texture_directories = {
+      File::GetUserPath(D_HIRESTEXTURES_IDX)};
   constexpr auto extensions = std::to_array<std::string_view>({".png", ".dds"});
 
   for (const auto& texture_directory : texture_directories)
