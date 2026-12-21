@@ -100,15 +100,21 @@ void DVDInterface::DTKStreamingCallback(DIInterruptType interrupt_type,
 
   if (interrupt_type == DIInterruptType::TCINT)
   {
-    // Send audio to the mixer.
-    std::array<s16, MAX_POSSIBLE_SAMPLES * 2> temp_pcm{};
-    ASSERT(m_pending_blocks <= MAX_POSSIBLE_BLOCKS);
-    const u32 pending_blocks = std::min(m_pending_blocks, MAX_POSSIBLE_BLOCKS);
-    ProcessDTKSamples(temp_pcm.data(), pending_blocks, audio_data);
+    // Send audio to the mixer only while a disc audio stream is actually
+    // active.  Feeding constant silence into the streaming mixer otherwise
+    // floods the shared FIFO and prevents other producers (such as the
+    // per-game audio HLE bridge) from using it at the correct rate.
+    if (m_stream)
+    {
+      std::array<s16, MAX_POSSIBLE_SAMPLES * 2> temp_pcm{};
+      ASSERT(m_pending_blocks <= MAX_POSSIBLE_BLOCKS);
+      const u32 pending_blocks = std::min(m_pending_blocks, MAX_POSSIBLE_BLOCKS);
+      ProcessDTKSamples(temp_pcm.data(), pending_blocks, audio_data);
 
-    SoundStream* sound_stream = m_system.GetSoundStream();
-    sound_stream->GetMixer()->PushStreamingSamples(temp_pcm.data(),
-                                                   pending_blocks * StreamADPCM::SAMPLES_PER_BLOCK);
+      SoundStream* sound_stream = m_system.GetSoundStream();
+      sound_stream->GetMixer()->PushStreamingSamples(
+          temp_pcm.data(), pending_blocks * StreamADPCM::SAMPLES_PER_BLOCK);
+    }
 
     if (m_stream && ai.IsPlaying())
     {
