@@ -350,6 +350,7 @@ void ppc_program_exception(CPUState* cpu, u32 cause, u32 cia);
  * themselves (StrikersRecomp standalone; see recomp-codegen.md Lazy FPU). */
 bool ppc_fp_available(CPUState* cpu, u32 cia);
 void ppc_lazy_fp_set_enabled(bool enabled);
+extern bool g_ppc_lazy_fp_enabled;
 void ppc_fallback_instruction(CPUState* cpu, u32 raw, u32 cia);
 bool ppc_host_call(CPUState* cpu, u32 address);
 void ppc_system_call_exception(CPUState* cpu, u32 cia);
@@ -370,6 +371,8 @@ void ppc_memory_fence(void);
  * implementations live in cpu.c; forwarding keeps older generated code
  * compiling against this runtime without changing semantics. */
 static inline bool ppc_fp_available_inline(CPUState* cpu, u32 cia) {
+    if (!g_ppc_lazy_fp_enabled || (cpu->msr & PPC_MSR_FP))
+        return true;
     return ppc_fp_available(cpu, cia);
 }
 

@@ -19,7 +19,15 @@ constexpr u32 LOCKED_CACHE_BASE = 0xE0000000u;
 u64 StaticRecompCore::HookExternalRead(CPUState* cpu, u32 ea, u8 size)
 {
   auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
-  core->PropagateGuestMSR();
+  {
+    auto& power_pc = core->m_system.GetPowerPC();
+    auto& ppc_state = power_pc.GetPPCState();
+    if (ppc_state.msr.Hex != cpu->msr)
+    {
+      ppc_state.msr.Hex = cpu->msr;
+      power_pc.MSRUpdated();
+    }
+  }
   auto& mmu = core->m_system.GetMMU();
   u64 value;
   switch (size)
@@ -83,7 +91,15 @@ void StaticRecompCore::HookExternalWrite(CPUState* cpu, u32 ea, u64 value, u8 si
     }
   }
 
-  core->PropagateGuestMSR();
+  {
+    auto& power_pc = core->m_system.GetPowerPC();
+    auto& ppc_state = power_pc.GetPPCState();
+    if (ppc_state.msr.Hex != cpu->msr)
+    {
+      ppc_state.msr.Hex = cpu->msr;
+      power_pc.MSRUpdated();
+    }
+  }
   auto& mmu = core->m_system.GetMMU();
   if (core->m_lockstep_verifier->m_ls_journaling &&
       StaticRecompLockstep::LsHwAccessInScope(mmu, ea))
@@ -116,7 +132,15 @@ u32 StaticRecompCore::HookExternalRead32(CPUState* cpu, u32 ea, u8 rid)
   // generated helper; Dolphin's interpreter services the access as a plain
   // MMU read (the rid is carried in EAR only).
   auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
-  core->PropagateGuestMSR();
+  {
+    auto& power_pc = core->m_system.GetPowerPC();
+    auto& ppc_state = power_pc.GetPPCState();
+    if (ppc_state.msr.Hex != cpu->msr)
+    {
+      ppc_state.msr.Hex = cpu->msr;
+      power_pc.MSRUpdated();
+    }
+  }
   auto& mmu = core->m_system.GetMMU();
   const u32 value = mmu.Read<u32>(ea);
   if (core->m_lockstep_verifier->m_ls_journaling &&
@@ -131,7 +155,15 @@ void StaticRecompCore::HookExternalWrite32(CPUState* cpu, u32 ea, u32 value, u8 
 {
   // ecowx external-control write; see HookExternalRead32.
   auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
-  core->PropagateGuestMSR();
+  {
+    auto& power_pc = core->m_system.GetPowerPC();
+    auto& ppc_state = power_pc.GetPPCState();
+    if (ppc_state.msr.Hex != cpu->msr)
+    {
+      ppc_state.msr.Hex = cpu->msr;
+      power_pc.MSRUpdated();
+    }
+  }
   auto& mmu = core->m_system.GetMMU();
   if (core->m_lockstep_verifier->m_ls_journaling &&
       StaticRecompLockstep::LsHwAccessInScope(mmu, ea))

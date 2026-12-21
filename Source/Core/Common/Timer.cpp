@@ -154,10 +154,9 @@ PrecisionTimer::~PrecisionTimer()
 
 void PrecisionTimer::SleepUntil(Clock::time_point target)
 {
+#if defined(_WIN32)
   constexpr auto SPIN_TIME =
       std::chrono::milliseconds{TIMER_RESOLUTION_MS} + std::chrono::microseconds{20};
-
-#if defined(_WIN32)
   while (true)
   {
     // SetWaitableTimerEx takes time in "100 nanosecond intervals".
@@ -177,20 +176,16 @@ void PrecisionTimer::SleepUntil(Clock::time_point target)
     SetWaitableTimerEx(m_timer_handle, &due_time, 0, NULL, NULL, NULL, 0);
     WaitForSingleObject(m_timer_handle, INFINITE);
   }
-#else
-  // Sleeping on Linux generally isn't as terrible as it is on Windows.
-  std::this_thread::sleep_until(target - SPIN_TIME);
-#endif
 
   // Spin for the remaining time.
   while (Clock::now() < target)
-  {
-#if defined(_WIN32)
     YieldProcessor();
 #else
-    std::this_thread::yield();
+  // Linux wakes high-resolution timers close enough to the requested time;
+  // spinning with sched_yield for the last millisecond burns a full core's
+  // worth of CPU time every throttle point for no measurable pacing benefit.
+  std::this_thread::sleep_until(target);
 #endif
-  }
 }
 
 // Results are appropriately slewed on Linux, but not on Windows, macOS, or FreeBSD.

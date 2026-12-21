@@ -11,6 +11,9 @@
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/ConfigManager.h"
 #include "Core/HW/SystemTimers.h"
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 
 namespace
 {
@@ -46,6 +49,12 @@ void StaticRecompCore::Run()
 
   m_guest.ram_size = memory.GetRamSizeReal();
   m_guest.exram_size = memory.GetExRamSizeReal();
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+  if (m_guest.ram && m_guest.ram_size)
+    madvise(m_guest.ram, m_guest.ram_size, MADV_HUGEPAGE);
+  if (m_guest.exram && m_guest.exram_size)
+    madvise(m_guest.exram, m_guest.exram_size, MADV_HUGEPAGE);
+#endif
   InitLookupTable(m_guest.ram_size, m_guest.exram_size);
 
   const std::string initial_game_id = SConfig::GetInstance().GetGameID();

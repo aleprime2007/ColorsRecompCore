@@ -91,4 +91,10 @@ else()
 endif()
 target_compile_options(${MODULE_NAME} PRIVATE ${RECOMPCORE_LTO_FLAG}
   -ffp-contract=off -fno-fast-math -fvisibility=hidden)
+if(NOT MSVC)
+  # Generated chunks are enormous straight-line functions called across chunk
+  # boundaries; per-function stack canaries and frame pointers are pure
+  # overhead here.  Keep FP semantics exact.
+  target_compile_options(${MODULE_NAME} PRIVATE -fno-stack-protector -fomit-frame-pointer)
+endif()
 target_link_options(${MODULE_NAME} PRIVATE ${RECOMPCORE_LTO_FLAG})

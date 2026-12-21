@@ -1,5 +1,64 @@
 #include "cpu_interpreter_private.h"
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#if defined(__GNUC__) || defined(__clang__)
+#define PPC_FP_INLINE static inline __attribute__((always_inline))
+#elif defined(_MSC_VER)
+#define PPC_FP_INLINE static __forceinline
+#else
+#define PPC_FP_INLINE static inline
+#endif
+
+
+PPC_FP_INLINE u32 fp_f32_bits(f32 value) {
+    u32 bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+PPC_FP_INLINE bool fp_fast_f32_from_f64(const CPUState* cpu, f64 value, f32* out) {
+    const u64 bits = f64_bits(value);
+    const u64 absbits = bits & 0x7FFFFFFFFFFFFFFFull;
+    if (absbits >= 0x7FF0000000000000ull)
+        return false;
+    if ((cpu->fpscr & FPSCR_NI_BIT) && absbits < 0x3810000000000000ull) {
+        *out = f32_value((u32)(bits >> 32) & 0x80000000u);
+        return true;
+    }
+    const f32 rounded = (f32)value;
+    if (isnan(rounded) || isinf(rounded))
+        return false;
+    *out = rounded;
+    return true;
+}
+
+PPC_FP_INLINE void fp_set_fprf_f32(CPUState* cpu, f32 value) {
+    const u32 bits = fp_f32_bits(value);
+    const u32 sign = bits >> 31;
+    const u32 exponent = (bits >> 23) & 0xFFu;
+    const u32 fraction = bits & 0x007FFFFFu;
+    u32 cls;
+    if (exponent == 0u)
+        cls = fraction ? (sign ? 0x18u : 0x14u) : (sign ? 0x12u : 0x02u);
+    else if (exponent == 0xFFu)
+        cls = fraction ? 0x11u : (sign ? 0x09u : 0x05u);
+    else
+        cls = sign ? 0x08u : 0x04u;
+    cpu->fpscr = (cpu->fpscr & ~(0x1Fu << 12)) | (cls << 12);
+}
+
+PPC_FP_INLINE bool fp_force_25bit_fast(f64 value, f64* out) {
+    u64 bits = f64_bits(value);
+    const u64 exponent = bits & 0x7FF0000000000000ull;
+    const u64 fraction = bits & 0x000FFFFFFFFFFFFFull;
+    if (exponent == 0 && fraction != 0)
+        return false;
+    bits = (bits & 0xFFFFFFFFF8000000ull) + (bits & 0x8000000ull);
+    *out = f64_value(bits);
+    return true;
+}
 
 f64 ppc_approx_rsqrt(f64 value) {
     u64 bits = f64_bits(value);
@@ -136,7 +195,7 @@ void set_fp_exception(CPUState* cpu, u32 bit) {
     ppc_fpscr_updated(cpu);
 }
 
-void clear_fifr(CPUState* cpu) {
+PPC_FP_INLINE void clear_fifr(CPUState* cpu) {
     cpu->fpscr &= ~(FPSCR_FI_BIT | FPSCR_FR_BIT);
 }
 
@@ -147,7 +206,7 @@ bool is_snan(f64 value) {
            fraction != 0 && (fraction & 0x0008000000000000ull) == 0;
 }
 
-u32 classify_f64(f64 value) {
+PPC_FP_INLINE u32 classify_f64(f64 value) {
     u64 bits = f64_bits(value);
     u64 sign = bits >> 63;
     u64 exponent = bits & 0x7FF0000000000000ull;
@@ -159,7 +218,7 @@ u32 classify_f64(f64 value) {
     return sign ? 0x08u : 0x04u;
 }
 
-u32 classify_f32(f32 value) {
+PPC_FP_INLINE u32 classify_f32(f32 value) {
     u32 bits;
     memcpy(&bits, &value, sizeof(bits));
     u32 sign = bits >> 31;
@@ -172,7 +231,7 @@ u32 classify_f32(f32 value) {
     return sign ? 0x08u : 0x04u;
 }
 
-void set_fprf(CPUState* cpu, u32 value) {
+PPC_FP_INLINE void set_fprf(CPUState* cpu, u32 value) {
     cpu->fpscr = (cpu->fpscr & ~(0x1Fu << 12)) | ((value & 0x1Fu) << 12);
 }
 
@@ -253,7 +312,7 @@ void ppc_ps_rsqrte(CPUState* cpu, f64 a, f64 b, f64* result_a, f64* result_b) {
     set_fprf(cpu, classify_f32((f32)*result_a));
 }
 
-unsigned leading_zeroes_u64(u64 value) {
+PPC_FP_INLINE unsigned leading_zeroes_u64(u64 value) {
     unsigned count = 0;
     while ((value & 0x8000000000000000ull) == 0) {
         value <<= 1;
@@ -342,11 +401,11 @@ bool ppc_fma(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
     return true;
 }
 
-f64 make_quiet(f64 value) {
+PPC_FP_INLINE f64 make_quiet(f64 value) {
     return f64_value(f64_bits(value) | 0x0008000000000000ull);
 }
 
-f32 force_single(const CPUState* cpu, f64 value) {
+PPC_FP_INLINE f32 force_single(const CPUState* cpu, f64 value) {
     if (cpu->fpscr & FPSCR_NI_BIT) {
         u64 no_sign = f64_bits(value) & 0x7FFFFFFFFFFFFFFFull;
         if (no_sign < 0x3810000000000000ull) {
@@ -357,12 +416,12 @@ f32 force_single(const CPUState* cpu, f64 value) {
     return (f32)value;
 }
 
-f64 force_double(const CPUState* cpu, f64 d) {
+PPC_FP_INLINE f64 force_double(const CPUState* cpu, f64 d) {
     (void)cpu;
     return d;
 }
 
-f64 force_25bit_c(f64 d) {
+PPC_FP_INLINE f64 force_25bit_c(f64 d) {
     u64 integral = f64_bits(d);
     u64 exponent = integral & 0x7FF0000000000000ull;
     u64 fraction = integral & 0x000FFFFFFFFFFFFFull;
@@ -380,7 +439,7 @@ f64 force_25bit_c(f64 d) {
     return f64_value(integral);
 }
 
-FPRes ni_add(CPUState* cpu, f64 a, f64 b) {
+PPC_FP_INLINE FPRes ni_add(CPUState* cpu, f64 a, f64 b) {
     FPRes result = {a + b, 0};
 
     if (isnan(result.value)) {
@@ -402,7 +461,7 @@ FPRes ni_add(CPUState* cpu, f64 a, f64 b) {
     return result;
 }
 
-FPRes ni_sub(CPUState* cpu, f64 a, f64 b) {
+PPC_FP_INLINE FPRes ni_sub(CPUState* cpu, f64 a, f64 b) {
     FPRes result = {a - b, 0};
 
     if (isnan(result.value)) {
@@ -424,7 +483,7 @@ FPRes ni_sub(CPUState* cpu, f64 a, f64 b) {
     return result;
 }
 
-FPRes ni_mul(CPUState* cpu, f64 a, f64 b) {
+PPC_FP_INLINE FPRes ni_mul(CPUState* cpu, f64 a, f64 b) {
     FPRes result = {a * b, 0};
 
     if (isnan(result.value)) {
@@ -444,7 +503,7 @@ FPRes ni_mul(CPUState* cpu, f64 a, f64 b) {
     return result;
 }
 
-FPRes ni_div(CPUState* cpu, f64 a, f64 b) {
+PPC_FP_INLINE FPRes ni_div(CPUState* cpu, f64 a, f64 b) {
     FPRes result = {a / b, 0};
 
     if (isinf(result.value)) {
@@ -475,7 +534,7 @@ FPRes ni_div(CPUState* cpu, f64 a, f64 b) {
     return result;
 }
 
-FPRes ni_madd_msub(CPUState* cpu, f64 a, f64 c, f64 b, bool sub, bool single) {
+PPC_FP_INLINE FPRes ni_madd_msub(CPUState* cpu, f64 a, f64 c, f64 b, bool sub, bool single) {
     FPRes result = {0.0, 0};
 
     if (!single) {
@@ -523,34 +582,65 @@ FPRes ni_madd_msub(CPUState* cpu, f64 a, f64 c, f64 b, bool sub, bool single) {
     return result;
 }
 
-bool fp_invalid_gated(const CPUState* cpu, const FPRes* res) {
+PPC_FP_INLINE bool fp_invalid_gated(const CPUState* cpu, const FPRes* res) {
     return (cpu->fpscr & FPSCR_VE_BIT) != 0 && (res->exception & FPSCR_VX_ANY_MASK) != 0;
 }
 
-void fp_write_single(CPUState* cpu, u8 d, f32 rounded) {
+PPC_FP_INLINE void fp_write_single(CPUState* cpu, u8 d, f32 rounded) {
     cpu->fpr[d] = (f64)rounded;
     cpu->ps1[d] = (f64)rounded;
     set_fprf(cpu, classify_f32(rounded));
 }
 
-void fp_write_double(CPUState* cpu, u8 d, f64 value) {
+PPC_FP_INLINE void fp_write_double(CPUState* cpu, u8 d, f64 value) {
     cpu->fpr[d] = value;
     set_fprf(cpu, classify_f64(value));
 }
 
 void ppc_fadds(CPUState* cpu, u8 d, u8 a, u8 b) {
+    {
+    f32 rounded;
+    if (fp_fast_f32_from_f64(cpu, cpu->fpr[a] + cpu->fpr[b], &rounded)) {
+        cpu->fpr[d] = (f64)rounded;
+        cpu->ps1[d] = (f64)rounded;
+        fp_set_fprf_f32(cpu, rounded);
+        return;
+    }
+    }
     FPRes sum = ni_add(cpu, cpu->fpr[a], cpu->fpr[b]);
     if (!fp_invalid_gated(cpu, &sum))
         fp_write_single(cpu, d, force_single(cpu, sum.value));
 }
 
 void ppc_fsubs(CPUState* cpu, u8 d, u8 a, u8 b) {
+    {
+    f32 rounded;
+    if (fp_fast_f32_from_f64(cpu, cpu->fpr[a] - cpu->fpr[b], &rounded)) {
+        cpu->fpr[d] = (f64)rounded;
+        cpu->ps1[d] = (f64)rounded;
+        fp_set_fprf_f32(cpu, rounded);
+        return;
+    }
+    }
     FPRes diff = ni_sub(cpu, cpu->fpr[a], cpu->fpr[b]);
     if (!fp_invalid_gated(cpu, &diff))
         fp_write_single(cpu, d, force_single(cpu, diff.value));
 }
 
 void ppc_fmuls(CPUState* cpu, u8 d, u8 a, u8 c) {
+    {
+    f64 c_value;
+    if (fp_force_25bit_fast(cpu->fpr[c], &c_value)) {
+        f32 rounded;
+        if (fp_fast_f32_from_f64(cpu, cpu->fpr[a] * c_value, &rounded)) {
+            cpu->fpr[d] = (f64)rounded;
+            cpu->ps1[d] = (f64)rounded;
+            fp_set_fprf_f32(cpu, rounded);
+            cpu->fpscr &= ~(FPSCR_FI_BIT | FPSCR_FR_BIT);
+            return;
+        }
+    }
+    }
     f64 c_value = force_25bit_c(cpu->fpr[c]);
     FPRes product = ni_mul(cpu, cpu->fpr[a], c_value);
     if (!fp_invalid_gated(cpu, &product)) {
@@ -707,8 +797,14 @@ void ppc_fctiw_op(CPUState* cpu, u8 d, u8 b, bool toward_zero) {
 
 void ppc_fcmp(CPUState* cpu, u8 crfd, f64 a, f64 b, bool ordered) {
     u32 compare;
-
-    if (isnan(a) || isnan(b)) {
+    if (a == a && b == b) {
+        if (a < b)
+            compare = 0x8u;
+        else if (a > b)
+            compare = 0x4u;
+        else
+            compare = 0x2u;
+    } else {
         compare = 0x1u;
         if (is_snan(a) || is_snan(b)) {
             set_fp_exception(cpu, FPSCR_VXSNAN_BIT);
@@ -717,12 +813,6 @@ void ppc_fcmp(CPUState* cpu, u8 crfd, f64 a, f64 b, bool ordered) {
         } else if (ordered) {
             set_fp_exception(cpu, FPSCR_VXVC_BIT);
         }
-    } else if (a < b) {
-        compare = 0x8u;
-    } else if (a > b) {
-        compare = 0x4u;
-    } else {
-        compare = 0x2u;
     }
 
     cpu->fpscr |= (compare << 12);
@@ -730,12 +820,22 @@ void ppc_fcmp(CPUState* cpu, u8 crfd, f64 a, f64 b, bool ordered) {
     cpu->cr = (cpu->cr & ~(0xFu << shift)) | (compare << shift);
 }
 
-void ps_write_both(CPUState* cpu, u8 d, f32 ps0, f32 ps1) {
+PPC_FP_INLINE void ps_write_both(CPUState* cpu, u8 d, f32 ps0, f32 ps1) {
     cpu->fpr[d] = (f64)ps0;
     cpu->ps1[d] = (f64)ps1;
 }
 
 void ppc_ps_add_op(CPUState* cpu, u8 d, u8 a, u8 b) {
+    {
+    f32 ps0, ps1;
+    if (fp_fast_f32_from_f64(cpu, (cpu->fpr[a] + cpu->fpr[b]), &ps0) &&
+        fp_fast_f32_from_f64(cpu, (cpu->ps1[a] + cpu->ps1[b]), &ps1)) {
+        cpu->fpr[d] = (f64)ps0;
+        cpu->ps1[d] = (f64)ps1;
+        fp_set_fprf_f32(cpu, ps0);
+        return;
+    }
+    }
     f32 ps0 = force_single(cpu, ni_add(cpu, cpu->fpr[a], cpu->fpr[b]).value);
     f32 ps1 = force_single(cpu, ni_add(cpu, cpu->ps1[a], cpu->ps1[b]).value);
     ps_write_both(cpu, d, ps0, ps1);
@@ -743,6 +843,16 @@ void ppc_ps_add_op(CPUState* cpu, u8 d, u8 a, u8 b) {
 }
 
 void ppc_ps_sub_op(CPUState* cpu, u8 d, u8 a, u8 b) {
+    {
+    f32 ps0, ps1;
+    if (fp_fast_f32_from_f64(cpu, (cpu->fpr[a] - cpu->fpr[b]), &ps0) &&
+        fp_fast_f32_from_f64(cpu, (cpu->ps1[a] - cpu->ps1[b]), &ps1)) {
+        cpu->fpr[d] = (f64)ps0;
+        cpu->ps1[d] = (f64)ps1;
+        fp_set_fprf_f32(cpu, ps0);
+        return;
+    }
+    }
     f32 ps0 = force_single(cpu, ni_sub(cpu, cpu->fpr[a], cpu->fpr[b]).value);
     f32 ps1 = force_single(cpu, ni_sub(cpu, cpu->ps1[a], cpu->ps1[b]).value);
     ps_write_both(cpu, d, ps0, ps1);
@@ -750,6 +860,20 @@ void ppc_ps_sub_op(CPUState* cpu, u8 d, u8 a, u8 b) {
 }
 
 void ppc_ps_mul_op(CPUState* cpu, u8 d, u8 a, u8 c) {
+    {
+    f64 c0, c1;
+    if (fp_force_25bit_fast(cpu->fpr[c], &c0) &&
+        fp_force_25bit_fast(cpu->ps1[c], &c1)) {
+        f32 ps0, ps1;
+        if (fp_fast_f32_from_f64(cpu, (cpu->fpr[a] * c0), &ps0) &&
+            fp_fast_f32_from_f64(cpu, (cpu->ps1[a] * c1), &ps1)) {
+            cpu->fpr[d] = (f64)ps0;
+            cpu->ps1[d] = (f64)ps1;
+            fp_set_fprf_f32(cpu, ps0);
+            return;
+        }
+    }
+    }
     f64 c0 = force_25bit_c(cpu->fpr[c]);
     f64 c1 = force_25bit_c(cpu->ps1[c]);
     f32 ps0 = force_single(cpu, ni_mul(cpu, cpu->fpr[a], c0).value);
@@ -767,6 +891,30 @@ void ppc_ps_div_op(CPUState* cpu, u8 d, u8 a, u8 b) {
 
 void ppc_ps_madd_op(CPUState* cpu, u8 d, u8 a, u8 c, u8 b,
                     bool subtract, bool negative) {
+    {
+    f64 c0, c1;
+    if (fp_force_25bit_fast(cpu->fpr[c], &c0) && fp_force_25bit_fast(cpu->ps1[c], &c1)) {
+        f64 b0 = subtract ? -cpu->fpr[b] : cpu->fpr[b];
+        f64 b1 = subtract ? -cpu->ps1[b] : cpu->ps1[b];
+        f64 p0 = fma(cpu->fpr[a], c0, b0);
+        f64 p1 = fma(cpu->ps1[a], c1, b1);
+        if (((f64_bits(p0) & 0x1FFFFFFFull) != 0x10000000ull) &&
+            ((f64_bits(p1) & 0x1FFFFFFFull) != 0x10000000ull)) {
+            f32 ps0, ps1;
+            if (fp_fast_f32_from_f64(cpu, p0, &ps0) &&
+                fp_fast_f32_from_f64(cpu, p1, &ps1)) {
+                if (negative) {
+                    ps0 = -ps0;
+                    ps1 = -ps1;
+                }
+                cpu->fpr[d] = (f64)ps0;
+                cpu->ps1[d] = (f64)ps1;
+                fp_set_fprf_f32(cpu, ps0);
+                return;
+            }
+        }
+    }
+    }
     f32 tmp0 = force_single(
         cpu, ni_madd_msub(cpu, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b], subtract, true).value);
     f32 tmp1 = force_single(
@@ -778,6 +926,26 @@ void ppc_ps_madd_op(CPUState* cpu, u8 d, u8 a, u8 c, u8 b,
 }
 
 void ppc_ps_madds0(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
+    {
+    f64 c0, c1;
+    if (fp_force_25bit_fast(cpu->fpr[c], &c0) && fp_force_25bit_fast(cpu->fpr[c], &c1)) {
+        f64 b0 = false ? -cpu->fpr[b] : cpu->fpr[b];
+        f64 b1 = false ? -cpu->ps1[b] : cpu->ps1[b];
+        f64 p0 = fma(cpu->fpr[a], c0, b0);
+        f64 p1 = fma(cpu->ps1[a], c1, b1);
+        if (((f64_bits(p0) & 0x1FFFFFFFull) != 0x10000000ull) &&
+            ((f64_bits(p1) & 0x1FFFFFFFull) != 0x10000000ull)) {
+            f32 ps0, ps1;
+            if (fp_fast_f32_from_f64(cpu, p0, &ps0) &&
+                fp_fast_f32_from_f64(cpu, p1, &ps1)) {
+                cpu->fpr[d] = (f64)ps0;
+                cpu->ps1[d] = (f64)ps1;
+                fp_set_fprf_f32(cpu, ps0);
+                return;
+            }
+        }
+    }
+    }
     f32 ps0 = force_single(
         cpu, ni_madd_msub(cpu, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b], false, true).value);
     f32 ps1 = force_single(
@@ -787,6 +955,26 @@ void ppc_ps_madds0(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
 }
 
 void ppc_ps_madds1(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
+    {
+    f64 c0, c1;
+    if (fp_force_25bit_fast(cpu->ps1[c], &c0) && fp_force_25bit_fast(cpu->ps1[c], &c1)) {
+        f64 b0 = false ? -cpu->fpr[b] : cpu->fpr[b];
+        f64 b1 = false ? -cpu->ps1[b] : cpu->ps1[b];
+        f64 p0 = fma(cpu->fpr[a], c0, b0);
+        f64 p1 = fma(cpu->ps1[a], c1, b1);
+        if (((f64_bits(p0) & 0x1FFFFFFFull) != 0x10000000ull) &&
+            ((f64_bits(p1) & 0x1FFFFFFFull) != 0x10000000ull)) {
+            f32 ps0, ps1;
+            if (fp_fast_f32_from_f64(cpu, p0, &ps0) &&
+                fp_fast_f32_from_f64(cpu, p1, &ps1)) {
+                cpu->fpr[d] = (f64)ps0;
+                cpu->ps1[d] = (f64)ps1;
+                fp_set_fprf_f32(cpu, ps0);
+                return;
+            }
+        }
+    }
+    }
     f32 ps0 = force_single(
         cpu, ni_madd_msub(cpu, cpu->fpr[a], cpu->ps1[c], cpu->fpr[b], false, true).value);
     f32 ps1 = force_single(
@@ -796,6 +984,16 @@ void ppc_ps_madds1(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
 }
 
 void ppc_ps_sum0(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
+    {
+    f32 ps0, ps1;
+    if (fp_fast_f32_from_f64(cpu, cpu->fpr[a] + cpu->ps1[b], &ps0) &&
+        fp_fast_f32_from_f64(cpu, cpu->ps1[c], &ps1)) {
+        cpu->fpr[d] = (f64)ps0;
+        cpu->ps1[d] = (f64)ps1;
+        fp_set_fprf_f32(cpu, ps0);
+        return;
+    }
+    }
     f32 ps0 = force_single(cpu, ni_add(cpu, cpu->fpr[a], cpu->ps1[b]).value);
     f32 ps1 = force_single(cpu, cpu->ps1[c]);
     ps_write_both(cpu, d, ps0, ps1);
@@ -810,6 +1008,19 @@ void ppc_ps_sum1(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
 }
 
 void ppc_ps_muls0(CPUState* cpu, u8 d, u8 a, u8 c) {
+    {
+    f64 c0;
+    if (fp_force_25bit_fast(cpu->fpr[c], &c0)) {
+        f32 ps0, ps1;
+        if (fp_fast_f32_from_f64(cpu, (cpu->fpr[a] * c0), &ps0) &&
+            fp_fast_f32_from_f64(cpu, (cpu->ps1[a] * c0), &ps1)) {
+            cpu->fpr[d] = (f64)ps0;
+            cpu->ps1[d] = (f64)ps1;
+            fp_set_fprf_f32(cpu, ps0);
+            return;
+        }
+    }
+    }
     f64 c0 = force_25bit_c(cpu->fpr[c]);
     f32 ps0 = force_single(cpu, ni_mul(cpu, cpu->fpr[a], c0).value);
     f32 ps1 = force_single(cpu, ni_mul(cpu, cpu->ps1[a], c0).value);
@@ -818,6 +1029,19 @@ void ppc_ps_muls0(CPUState* cpu, u8 d, u8 a, u8 c) {
 }
 
 void ppc_ps_muls1(CPUState* cpu, u8 d, u8 a, u8 c) {
+    {
+    f64 c1;
+    if (fp_force_25bit_fast(cpu->ps1[c], &c1)) {
+        f32 ps0, ps1;
+        if (fp_fast_f32_from_f64(cpu, (cpu->fpr[a] * c1), &ps0) &&
+            fp_fast_f32_from_f64(cpu, (cpu->ps1[a] * c1), &ps1)) {
+            cpu->fpr[d] = (f64)ps0;
+            cpu->ps1[d] = (f64)ps1;
+            fp_set_fprf_f32(cpu, ps0);
+            return;
+        }
+    }
+    }
     f64 c1 = force_25bit_c(cpu->ps1[c]);
     f32 ps0 = force_single(cpu, ni_mul(cpu, cpu->fpr[a], c1).value);
     f32 ps1 = force_single(cpu, ni_mul(cpu, cpu->ps1[a], c1).value);

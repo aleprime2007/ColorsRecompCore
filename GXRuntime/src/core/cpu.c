@@ -124,26 +124,39 @@ void ppc_program_exception(CPUState* cpu, u32 cause, u32 cia) {
     ppc_take_exception(cpu, PPC_EXC_PROGRAM, PPC_VECTOR_PROGRAM, cia, cause);
 }
 
-static bool g_ppc_lazy_fp_enabled = true;
+bool g_ppc_lazy_fp_enabled = true;
 
 void ppc_lazy_fp_set_enabled(bool enabled) {
     g_ppc_lazy_fp_enabled = enabled;
 }
 
 bool ppc_fp_available(CPUState* cpu, u32 cia) {
-    if (!g_ppc_lazy_fp_enabled || (cpu->msr & PPC_MSR_FP))
+    if (cpu->msr & PPC_MSR_FP)
+        return true;
+    if (!g_ppc_lazy_fp_enabled)
         return true;
     ppc_take_exception(cpu, PPC_EXC_FP_UNAVAILABLE, PPC_VECTOR_FP_UNAVAILABLE, cia, 0);
     return false;
 }
 
 void ppc_fallback_instruction(CPUState* cpu, u32 raw, u32 cia) {
+    // dcbf/dcbst/dcbi are no-ops with dcache emulation off (the default), but
+    // streaming code issues them thousands of times per frame.  Handle them
+    // here without crossing into the chassis hook; keep the hook path for
+    // lockstep journaling and enabled dcache emulation.
+    if (!g_mem_write_journal && (raw >> 26) == 31u) {
+        const u32 xo = (raw >> 1) & 0x3FFu;
+        if (xo == 54u || xo == 86u || (xo == 470u && (cpu->msr & PPC_MSR_PR) == 0)) {
+            cpu->downcount -= 5;
+            cpu->pc = cia + 4u;
+            return;
+        }
+    }
     if (cpu->instruction_fallback) {
         cpu->instruction_fallback(cpu, raw, cia);
         return;
     }
 
-    (void)raw;
     ppc_program_exception(cpu, PPC_PROGRAM_ILLEGAL, cia);
 }
 
@@ -175,7 +188,68 @@ u32 ppc_mftb(CPUState* cpu, u16 tbr, u32 cia) {
     ppc_program_exception(cpu, PPC_PROGRAM_ILLEGAL, cia);
     return 0;
 }
-static s32 gqr_scale(u32 value) {
+#if defined(__GNUC__) || defined(__clang__)
+#define PPC_PSQ_INLINE static inline __attribute__((always_inline))
+#elif defined(_MSC_VER)
+#define PPC_PSQ_INLINE static __forceinline
+#else
+#define PPC_PSQ_INLINE static inline
+#endif
+
+PPC_PSQ_INLINE u8* psq_fast_ptr(CPUState* cpu, u32 addr, u32 size) {
+    const u32 masked = addr & ~0x40000000u;
+    if (masked & 0x10000000u) {
+        const u32 off = masked - 0x90000000u;
+        if (off + size <= cpu->exram_size)
+            return cpu->exram + off;
+        return NULL;
+    }
+    const u32 off = masked - 0x80000000u;
+    if (off + size <= cpu->ram_size)
+        return cpu->ram + off;
+    return NULL;
+}
+
+PPC_PSQ_INLINE u32 psq_mem_read32(CPUState* cpu, u32 addr) {
+    u8* ptr = psq_fast_ptr(cpu, addr, 4u);
+    return ptr ? read_be32(ptr) : mem_read32(cpu, addr);
+}
+
+PPC_PSQ_INLINE u16 psq_mem_read16(CPUState* cpu, u32 addr) {
+    u8* ptr = psq_fast_ptr(cpu, addr, 2u);
+    return ptr ? read_be16(ptr) : mem_read16(cpu, addr);
+}
+
+PPC_PSQ_INLINE u8 psq_mem_read8(CPUState* cpu, u32 addr) {
+    u8* ptr = psq_fast_ptr(cpu, addr, 1u);
+    return ptr ? *ptr : mem_read8(cpu, addr);
+}
+
+PPC_PSQ_INLINE void psq_mem_write32(CPUState* cpu, u32 addr, u32 value) {
+    u8* ptr = g_mem_write_journal ? NULL : psq_fast_ptr(cpu, addr, 4u);
+    if (ptr)
+        write_be32(ptr, value);
+    else
+        mem_write32(cpu, addr, value);
+}
+
+PPC_PSQ_INLINE void psq_mem_write16(CPUState* cpu, u32 addr, u16 value) {
+    u8* ptr = g_mem_write_journal ? NULL : psq_fast_ptr(cpu, addr, 2u);
+    if (ptr)
+        write_be16(ptr, value);
+    else
+        mem_write16(cpu, addr, value);
+}
+
+PPC_PSQ_INLINE void psq_mem_write8(CPUState* cpu, u32 addr, u8 value) {
+    u8* ptr = g_mem_write_journal ? NULL : psq_fast_ptr(cpu, addr, 1u);
+    if (ptr)
+        *ptr = value;
+    else
+        mem_write8(cpu, addr, value);
+}
+
+PPC_PSQ_INLINE s32 gqr_scale(u32 value) {
     return sign_extend(value & 0x3Fu, 6);
 }
 
@@ -184,11 +258,11 @@ static const u8 s_psq_type_size[8] = {4, 0, 0, 0, 1, 2, 1, 2};
 
 /* Exact 2^scale without a libm call.  GQR scales are six-bit signed, so every
  * result lies inside the normal float/double exponent range. */
-static f32 psq_scale_f32(s32 scale) {
+PPC_PSQ_INLINE f32 psq_scale_f32(s32 scale) {
     return f32_value((u32)(scale + 127) << 23);
 }
 
-static f64 psq_scale_f64(s32 scale) {
+PPC_PSQ_INLINE f64 psq_scale_f64(s32 scale) {
     return f64_value((u64)(scale + 1023) << 52);
 }
 
@@ -202,30 +276,40 @@ static f64 psq_scale_f64(s32 scale) {
  *  - Quantization: round the lane to f32 first, multiply by the f32
  *    power-of-two scale, clamp in f32, truncate. NaN quantizes to 0
  *    (matching SType(NaN-after-clamp) in release Dolphin on arm64). */
-static f64 psq_dequant(f64 value, s32 scale) {
+PPC_PSQ_INLINE f64 psq_dequant(f64 value, s32 scale) {
     if (scale == 0)
         return (f64)(f32)value;
     return (f64)(f32)(value * psq_scale_f64(-scale));
 }
 
-static f64 psq_load_value(CPUState* cpu, u32 ea, u8 type, s32 scale) {
+PPC_PSQ_INLINE f64 psq_load_f32(CPUState* cpu, u32 ea) {
+    const u32 bits = psq_mem_read32(cpu, ea);
+    const u32 exponent = (bits >> 23) & 0xFFu;
+    // Normal single values convert exactly with the host conversion; keep the
+    // software path for zero/subnormal/NaN/infinity edge cases.
+    if (exponent != 0u && exponent != 0xFFu)
+        return (f64)f32_value(bits);
+    return f64_value(convert_to_double(bits));
+}
+
+PPC_PSQ_INLINE f64 psq_load_value(CPUState* cpu, u32 ea, u8 type, s32 scale) {
     switch (type) {
     case 0:
-        return f64_value(convert_to_double(mem_read32(cpu, ea)));
+        return psq_load_f32(cpu, ea);
     case 4:
-        return psq_dequant((f64)mem_read8(cpu, ea), scale);
+        return psq_dequant((f64)psq_mem_read8(cpu, ea), scale);
     case 5:
-        return psq_dequant((f64)mem_read16(cpu, ea), scale);
+        return psq_dequant((f64)psq_mem_read16(cpu, ea), scale);
     case 6:
-        return psq_dequant((f64)(s8)mem_read8(cpu, ea), scale);
+        return psq_dequant((f64)(s8)psq_mem_read8(cpu, ea), scale);
     case 7:
-        return psq_dequant((f64)(s16)mem_read16(cpu, ea), scale);
+        return psq_dequant((f64)(s16)psq_mem_read16(cpu, ea), scale);
     default:
         return 0.0;
     }
 }
 
-static s64 psq_quantize_int(f64 value, f32 multiplier, s64 min_value, s64 max_value) {
+PPC_PSQ_INLINE s64 psq_quantize_int(f64 value, f32 multiplier, s64 min_value, s64 max_value) {
     f32 conv = (f32)value * multiplier;
     if (isnan(conv))
         return 0;
@@ -239,47 +323,47 @@ static s64 psq_quantize_int(f64 value, f32 multiplier, s64 min_value, s64 max_va
 /* Store both lanes under one type dispatch, so the GQR switch, the scale
  * multiplier and the min/max constants are resolved once per instruction
  * instead of once per lane. */
-static void psq_store_pair(CPUState* cpu, u32 ea, u8 type, s32 scale, f64 lane0,
-                           f64 lane1, bool w) {
+PPC_PSQ_INLINE void psq_store_pair(CPUState* cpu, u32 ea, u8 type, s32 scale, f64 lane0,
+                                   f64 lane1, bool w) {
     switch (type) {
     case 0:
-        mem_write32(cpu, ea, convert_to_single_ftz(f64_bits(lane0)));
+        psq_mem_write32(cpu, ea, convert_to_single_ftz(f64_bits(lane0)));
         if (!w)
-            mem_write32(cpu, ea + 4u, convert_to_single_ftz(f64_bits(lane1)));
+            psq_mem_write32(cpu, ea + 4u, convert_to_single_ftz(f64_bits(lane1)));
         break;
     case 4: {
         const f32 multiplier = psq_scale_f32(scale);
-        mem_write8(cpu, ea, (u8)psq_quantize_int(lane0, multiplier, 0, 255));
+        psq_mem_write8(cpu, ea, (u8)psq_quantize_int(lane0, multiplier, 0, 255));
         if (!w)
-            mem_write8(cpu, ea + 1u, (u8)psq_quantize_int(lane1, multiplier, 0, 255));
+            psq_mem_write8(cpu, ea + 1u, (u8)psq_quantize_int(lane1, multiplier, 0, 255));
         break;
     }
     case 5: {
         const f32 multiplier = psq_scale_f32(scale);
-        mem_write16(cpu, ea, (u16)psq_quantize_int(lane0, multiplier, 0, 65535));
+        psq_mem_write16(cpu, ea, (u16)psq_quantize_int(lane0, multiplier, 0, 65535));
         if (!w)
-            mem_write16(cpu, ea + 2u, (u16)psq_quantize_int(lane1, multiplier, 0, 65535));
+            psq_mem_write16(cpu, ea + 2u, (u16)psq_quantize_int(lane1, multiplier, 0, 65535));
         break;
     }
     case 6: {
         const f32 multiplier = psq_scale_f32(scale);
-        mem_write8(cpu, ea, (u8)(s8)psq_quantize_int(lane0, multiplier, -128, 127));
+        psq_mem_write8(cpu, ea, (u8)(s8)psq_quantize_int(lane0, multiplier, -128, 127));
         if (!w)
-            mem_write8(cpu, ea + 1u, (u8)(s8)psq_quantize_int(lane1, multiplier, -128, 127));
+            psq_mem_write8(cpu, ea + 1u, (u8)(s8)psq_quantize_int(lane1, multiplier, -128, 127));
         break;
     }
     case 7: {
         const f32 multiplier = psq_scale_f32(scale);
-        mem_write16(cpu, ea, (u16)(s16)psq_quantize_int(lane0, multiplier, -32768, 32767));
+        psq_mem_write16(cpu, ea, (u16)(s16)psq_quantize_int(lane0, multiplier, -32768, 32767));
         if (!w)
-            mem_write16(cpu, ea + 2u,
+            psq_mem_write16(cpu, ea + 2u,
                         (u16)(s16)psq_quantize_int(lane1, multiplier, -32768, 32767));
         break;
     }
     }
 }
 
-static bool psq_check_enabled(CPUState* cpu, bool indexed, u32 cia) {
+PPC_PSQ_INLINE bool psq_check_enabled(CPUState* cpu, bool indexed, u32 cia) {
     if (!indexed && (cpu->hid2 & PPC_HID2_LSQE) == 0) {
         ppc_program_exception(cpu, PPC_PROGRAM_ILLEGAL, cia);
         return false;
@@ -294,6 +378,11 @@ bool ppc_psq_load(CPUState* cpu, u8 frD, u32 ea, bool w, u8 gqr_index, bool inde
     u32 gqr = cpu->gqr[gqr_index & 7u];
     s32 scale = gqr_scale(gqr >> 24);
     u8 type = (u8)((gqr >> 16) & 7u);
+    if (type == 0u) {
+        cpu->fpr[frD] = psq_load_f32(cpu, ea);
+        cpu->ps1[frD] = w ? 1.0 : psq_load_f32(cpu, ea + 4u);
+        return true;
+    }
     u32 size = s_psq_type_size[type];
     if (size == 0) { /* invalid GQR type: both lanes read as 0.0 */
         cpu->fpr[frD] = 0.0;
@@ -313,12 +402,20 @@ bool ppc_psq_store(CPUState* cpu, u8 frS, u32 ea, bool w, u8 gqr_index, bool ind
     u32 gqr = cpu->gqr[gqr_index & 7u];
     s32 scale = gqr_scale(gqr >> 8);
     u8 type = (u8)(gqr & 7u);
+    if (type == 0u) {
+        psq_mem_write32(cpu, ea, convert_to_single_ftz(f64_bits(cpu->fpr[frS])));
+        if (!w)
+            psq_mem_write32(cpu, ea + 4u, convert_to_single_ftz(f64_bits(cpu->ps1[frS])));
+        return true;
+    }
     if (s_psq_type_size[type] == 0) /* invalid GQR type: nothing is stored */
         return true;
 
     psq_store_pair(cpu, ea, type, scale, cpu->fpr[frS], cpu->ps1[frS], w);
     return true;
 }
+
+#undef PPC_PSQ_INLINE
 
 void ppc_rfi(CPUState* cpu, u32 cia) {
     if (cpu->msr & PPC_MSR_PR) {
