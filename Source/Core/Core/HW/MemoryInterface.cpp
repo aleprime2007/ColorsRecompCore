@@ -73,6 +73,105 @@ void MemoryInterfaceManager::DoState(PointerWrap& p)
   p.Do(m_mi_mem);
 }
 
+u16 MemoryInterfaceManager::FastRead16(u32 offset) const
+{
+  if (offset < 0x10u && (offset & 1u) == 0u)
+  {
+    const u16* regs = reinterpret_cast<const u16*>(m_mi_mem.regions.data());
+    return regs[offset >> 1];
+  }
+  switch (offset)
+  {
+  case 0x10:
+    return m_mi_mem.prot_type.hex;
+  case 0x1C:
+    return m_mi_mem.irq_mask.hex;
+  case 0x1E:
+    return m_mi_mem.irq_flag.hex;
+  case 0x20:
+    return m_mi_mem.unknown1;
+  case 0x22:
+    return m_mi_mem.prot_addr.hi;
+  case 0x24:
+    return m_mi_mem.prot_addr.lo;
+  case 0x5A:
+    return m_mi_mem.unknown2;
+  default:
+    break;
+  }
+  if (offset >= MI_TIMER0_HI && offset <= MI_TIMER9_LO)
+  {
+    const u32 rel = offset - MI_TIMER0_HI;
+    const u32 idx = rel / 4u;
+    const u32 part = rel % 4u;
+    if (idx < m_mi_mem.timers.size())
+    {
+      if (part == 0)
+        return m_mi_mem.timers[idx].hi;
+      if (part == 2)
+        return m_mi_mem.timers[idx].lo;
+    }
+  }
+  return 0;
+}
+
+u32 MemoryInterfaceManager::FastReadTimerPacked(u32 index) const
+{
+  if (index >= m_mi_mem.timers.size())
+    return 0;
+  return (static_cast<u32>(m_mi_mem.timers[index].hi) << 16) |
+         static_cast<u32>(m_mi_mem.timers[index].lo);
+}
+
+void MemoryInterfaceManager::FastWrite16(u32 offset, u16 value)
+{
+  if (offset < 0x10u && (offset & 1u) == 0u)
+  {
+    u16* regs = reinterpret_cast<u16*>(m_mi_mem.regions.data());
+    regs[offset >> 1] = value;
+    return;
+  }
+  switch (offset)
+  {
+  case 0x10:
+    m_mi_mem.prot_type.hex = value;
+    return;
+  case 0x1C:
+    m_mi_mem.irq_mask.hex = value;
+    return;
+  case 0x1E:
+    m_mi_mem.irq_flag.hex = value;
+    return;
+  case 0x20:
+    m_mi_mem.unknown1 = value;
+    return;
+  case 0x22:
+    m_mi_mem.prot_addr.hi = value;
+    return;
+  case 0x24:
+    m_mi_mem.prot_addr.lo = value;
+    return;
+  case 0x5A:
+    m_mi_mem.unknown2 = value;
+    return;
+  default:
+    break;
+  }
+  if (offset >= MI_TIMER0_HI && offset <= MI_TIMER9_LO)
+  {
+    const u32 rel = offset - MI_TIMER0_HI;
+    const u32 idx = rel / 4u;
+    const u32 part = rel % 4u;
+    if (idx < m_mi_mem.timers.size())
+    {
+      if (part == 0)
+        m_mi_mem.timers[idx].hi = value;
+      else if (part == 2)
+        m_mi_mem.timers[idx].lo = value;
+    }
+  }
+}
+
 void MemoryInterfaceManager::RegisterMMIO(MMIO::Mapping* mmio, u32 base)
 {
   for (u32 i = MI_REGION0_FIRST; i <= MI_REGION3_LAST; i += 4)

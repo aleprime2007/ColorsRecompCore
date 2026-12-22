@@ -336,15 +336,17 @@ void CommandProcessorManager::RegisterMMIO(MMIO::Mapping* mmio, u32 base)
   mmio->Register(base | FIFO_READ_POINTER_HI, fifo_read_hi_r, fifo_read_hi_w);
 }
 
-void CommandProcessorManager::GatherPipeBursted()
+void CommandProcessorManager::GatherPipeBursted(u32 chunks)
 {
-  SetCPStatusFromCPU();
+  if (chunks == 0)
+    return;
 
   auto& processor_interface = m_system.GetProcessorInterface();
 
   // if we aren't linked, we don't care about gather pipe data
   if (!m_cp_ctrl_reg.GPLinkEnable)
   {
+    SetCPStatusFromCPU();
     if (IsOnThread(m_system) && !m_system.GetFifo().UseDeterministicGPUThread())
     {
       // In multibuffer mode is not allowed write in the same FIFO attached to the GPU.
@@ -360,37 +362,38 @@ void CommandProcessorManager::GatherPipeBursted()
     return;
   }
 
-  // update the fifo pointer
-  if (m_fifo.CPWritePointer.load(std::memory_order_relaxed) ==
-      m_fifo.CPEnd.load(std::memory_order_relaxed))
+  const u32 base = m_fifo.CPBase.load(std::memory_order_relaxed);
+  const u32 end = m_fifo.CPEnd.load(std::memory_order_relaxed);
+  u32 wp = m_fifo.CPWritePointer.load(std::memory_order_relaxed);
+  for (u32 i = 0; i < chunks; ++i)
   {
-    m_fifo.CPWritePointer.store(m_fifo.CPBase, std::memory_order_relaxed);
+    if (wp == end)
+      wp = base;
+    else
+      wp += GPFifo::GATHER_PIPE_SIZE;
   }
-  else
-  {
-    m_fifo.CPWritePointer.fetch_add(GPFifo::GATHER_PIPE_SIZE, std::memory_order_relaxed);
-  }
+  m_fifo.CPWritePointer.store(wp, std::memory_order_relaxed);
 
   if (m_cp_ctrl_reg.GPReadEnable && m_cp_ctrl_reg.GPLinkEnable)
   {
-    processor_interface.m_fifo_cpu_write_pointer =
-        m_fifo.CPWritePointer.load(std::memory_order_relaxed);
-    processor_interface.m_fifo_cpu_base = m_fifo.CPBase.load(std::memory_order_relaxed);
-    processor_interface.m_fifo_cpu_end = m_fifo.CPEnd.load(std::memory_order_relaxed);
+    processor_interface.m_fifo_cpu_write_pointer = wp;
+    processor_interface.m_fifo_cpu_base = base;
+    processor_interface.m_fifo_cpu_end = end;
   }
+
+  const u32 bytes = chunks * GPFifo::GATHER_PIPE_SIZE;
+  m_fifo.CPReadWriteDistance.fetch_add(bytes, std::memory_order_seq_cst);
+  SetCPStatusFromCPU();
 
   // If the game is running close to overflowing, make the exception checking more frequent.
   if (m_fifo.bFF_HiWatermark.load(std::memory_order_relaxed) != 0)
     m_system.GetCoreTiming().ForceExceptionCheck(0);
 
-  m_fifo.CPReadWriteDistance.fetch_add(GPFifo::GATHER_PIPE_SIZE, std::memory_order_seq_cst);
-
   m_system.GetFifo().RunGpu();
 
   ASSERT_MSG(COMMANDPROCESSOR,
              m_fifo.CPReadWriteDistance.load(std::memory_order_relaxed) <=
-                 m_fifo.CPEnd.load(std::memory_order_relaxed) -
-                     m_fifo.CPBase.load(std::memory_order_relaxed),
+                 end - base,
              "FIFO is overflowed by GatherPipe !\nCPU thread is too fast!");
 
   // check if we are in sync

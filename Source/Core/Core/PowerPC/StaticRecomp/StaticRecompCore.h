@@ -55,6 +55,10 @@ public:
 
   void ClearCache() override;
   void Jit(u32 em_address) override {}
+
+  // Bulk append to the GX gather pipe for HLE'd GX command emitters.
+  // `data` is already in final big-endian FIFO byte order.
+  static void HookExternalWriteGxBytes(CPUState* cpu, const u8* data, u32 len);
   bool HandleFault(uintptr_t access_address, SContext* ctx) override { return false; }
 
   JitBaseBlockCache* GetBlockCache() override { return &m_block_cache; }

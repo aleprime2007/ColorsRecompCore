@@ -37,6 +37,11 @@ public:
   void DoState(PointerWrap& p);
   void RegisterMMIO(MMIO::Mapping* mmio, u32 base);
 
+  // Direct 16-bit register access for batching/HLE fast paths.
+  u16 FastRead16(u32 offset) const;
+  void FastWrite16(u32 offset, u16 value);
+  u32 FastReadTimerPacked(u32 index) const;
+
 private:
   union MIRegion
   {

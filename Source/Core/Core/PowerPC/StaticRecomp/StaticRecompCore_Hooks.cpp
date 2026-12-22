@@ -10,6 +10,9 @@
 #include "Core/PowerPC/StaticRecomp/StaticRecompLockstep.h"
 #include "Core/HW/GPFifo.h"
 #include "Common/Logging/Log.h"
+#include "Common/Swap.h"
+
+#include <cstring>
 
 namespace
 {
@@ -69,26 +72,44 @@ void StaticRecompCore::HookExternalWrite(CPUState* cpu, u32 ea, u64 value, u8 si
   {
     if (core->m_lockstep_verifier->m_ls_journaling)
       core->m_lockstep_verifier->m_journal.native_mmio.push_back({ea, static_cast<u32>(value), size});
-    auto& gpfifo = core->m_system.GetGPFifo();
+    auto& ppc_state = core->m_system.GetPowerPC().GetPPCState();
+    u8* const pipe = ppc_state.gather_pipe_ptr;
     switch (size)
     {
     case 1:
-      gpfifo.Write8(static_cast<u8>(value));
-      return;
+      *pipe = static_cast<u8>(value);
+      ppc_state.gather_pipe_ptr = pipe + 1;
+      break;
     case 2:
-      gpfifo.Write16(static_cast<u16>(value));
-      return;
+    {
+      const u16 swapped = Common::swap16(static_cast<u16>(value));
+      std::memcpy(pipe, &swapped, sizeof(swapped));
+      ppc_state.gather_pipe_ptr = pipe + 2;
+      break;
+    }
     case 4:
-      gpfifo.Write32(static_cast<u32>(value));
-      return;
+    {
+      const u32 swapped = Common::swap32(static_cast<u32>(value));
+      std::memcpy(pipe, &swapped, sizeof(swapped));
+      ppc_state.gather_pipe_ptr = pipe + 4;
+      break;
+    }
     default:
       for (u32 i = size * 8u; i > 0;)
       {
         i -= 8;
-        gpfifo.Write8(static_cast<u8>(value >> i));
+        *ppc_state.gather_pipe_ptr++ = static_cast<u8>(value >> i);
       }
-      return;
+      break;
     }
+    if (static_cast<size_t>(ppc_state.gather_pipe_ptr - ppc_state.gather_pipe_base_ptr) >=
+        GPFifo::GATHER_PIPE_SIZE)
+    {
+      core->m_system.GetGPFifo().UpdateGatherPipe();
+      core->m_system.GetJitInterface().CompileExceptionCheck(
+          JitInterface::ExceptionType::FIFOWrite);
+    }
+    return;
   }
 
   {
@@ -171,6 +192,39 @@ void StaticRecompCore::HookExternalWrite32(CPUState* cpu, u32 ea, u32 value, u8 
     core->m_lockstep_verifier->m_journal.native_mmio.push_back({ea, value, 4});
   }
   mmu.Write<u32>(value, ea);
+}
+
+void StaticRecompCore::HookExternalWriteGxBytes(CPUState* cpu, const u8* data, u32 len)
+{
+  if (!cpu || !data || len == 0)
+    return;
+  auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
+  auto& ppc_state = core->m_system.GetPowerPC().GetPPCState();
+  u8* const base = ppc_state.gather_pipe_base_ptr;
+  while (len != 0)
+  {
+    u8* const pipe = ppc_state.gather_pipe_ptr;
+    const size_t used = static_cast<size_t>(pipe - base);
+    const size_t space = GPFifo::GATHER_PIPE_EXTRA_SIZE - used;
+    const u32 take = len < space ? len : static_cast<u32>(space);
+    std::memcpy(pipe, data, take);
+    ppc_state.gather_pipe_ptr = pipe + take;
+    data += take;
+    len -= take;
+    if (static_cast<size_t>(ppc_state.gather_pipe_ptr - base) >=
+        GPFifo::GATHER_PIPE_EXTRA_SIZE)
+    {
+      core->m_system.GetGPFifo().UpdateGatherPipe();
+      core->m_system.GetJitInterface().CompileExceptionCheck(
+          JitInterface::ExceptionType::FIFOWrite);
+    }
+  }
+  if (static_cast<size_t>(ppc_state.gather_pipe_ptr - base) >= GPFifo::GATHER_PIPE_SIZE)
+  {
+    core->m_system.GetGPFifo().UpdateGatherPipe();
+    core->m_system.GetJitInterface().CompileExceptionCheck(
+        JitInterface::ExceptionType::FIFOWrite);
+  }
 }
 
 void* StaticRecompCore::HookExternalPointer(CPUState* cpu, u32 ea, u32 size)

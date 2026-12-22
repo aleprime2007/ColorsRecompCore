@@ -1,3 +1,8 @@
+#if defined(__GNUC__) || defined(__clang__)
+#define PPC_LIKELY(x) __builtin_expect(!!(x), 1)
+#else
+#define PPC_LIKELY(x) (x)
+#endif
 #include "cpu_interpreter_private.h"
 #include <string.h>
 #include <stdio.h>
@@ -19,11 +24,19 @@ PPC_FP_INLINE u32 fp_f32_bits(f32 value) {
 }
 
 PPC_FP_INLINE bool fp_fast_f32_from_f64(const CPUState* cpu, f64 value, f32* out) {
+    if (PPC_LIKELY((cpu->fpscr & FPSCR_NI_BIT) == 0)) {
+        const f32 rounded = (f32)value;
+        if (PPC_LIKELY((fp_f32_bits(rounded) & 0x7F800000u) != 0x7F800000u)) {
+            *out = rounded;
+            return true;
+        }
+        return false;
+    }
     const u64 bits = f64_bits(value);
     const u64 absbits = bits & 0x7FFFFFFFFFFFFFFFull;
     if (absbits >= 0x7FF0000000000000ull)
         return false;
-    if ((cpu->fpscr & FPSCR_NI_BIT) && absbits < 0x3810000000000000ull) {
+    if (absbits < 0x3810000000000000ull) {
         *out = f32_value((u32)(bits >> 32) & 0x80000000u);
         return true;
     }
@@ -38,19 +51,27 @@ PPC_FP_INLINE void fp_set_fprf_f32(CPUState* cpu, f32 value) {
     const u32 bits = fp_f32_bits(value);
     const u32 sign = bits >> 31;
     const u32 exponent = (bits >> 23) & 0xFFu;
-    const u32 fraction = bits & 0x007FFFFFu;
     u32 cls;
-    if (exponent == 0u)
-        cls = fraction ? (sign ? 0x18u : 0x14u) : (sign ? 0x12u : 0x02u);
-    else if (exponent == 0xFFu)
-        cls = fraction ? 0x11u : (sign ? 0x09u : 0x05u);
-    else
-        cls = sign ? 0x08u : 0x04u;
+    if (PPC_LIKELY(exponent - 1u < 254u)) {
+        cls = 0x04u + (sign << 2);
+    } else {
+        const u32 fraction = bits & 0x007FFFFFu;
+        if (exponent == 0u)
+            cls = fraction ? (sign ? 0x18u : 0x14u) : (sign ? 0x12u : 0x02u);
+        else
+            cls = fraction ? 0x11u : (sign ? 0x09u : 0x05u);
+    }
     cpu->fpscr = (cpu->fpscr & ~(0x1Fu << 12)) | (cls << 12);
 }
 
 PPC_FP_INLINE bool fp_force_25bit_fast(f64 value, f64* out) {
     u64 bits = f64_bits(value);
+    // Values already representable in single precision (the common case for
+    // generated PS/FP code) have no bits below the 25-bit rounding position.
+    if (PPC_LIKELY((bits & 0x7FFFFFFull) == 0)) {
+        *out = value;
+        return true;
+    }
     const u64 exponent = bits & 0x7FF0000000000000ull;
     const u64 fraction = bits & 0x000FFFFFFFFFFFFFull;
     if (exponent == 0 && fraction != 0)
@@ -423,6 +444,8 @@ PPC_FP_INLINE f64 force_double(const CPUState* cpu, f64 d) {
 
 PPC_FP_INLINE f64 force_25bit_c(f64 d) {
     u64 integral = f64_bits(d);
+    if (PPC_LIKELY((integral & 0x7FFFFFFull) == 0))
+        return d;
     u64 exponent = integral & 0x7FF0000000000000ull;
     u64 fraction = integral & 0x000FFFFFFFFFFFFFull;
 

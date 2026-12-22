@@ -1,3 +1,8 @@
+#if defined(__GNUC__) || defined(__clang__)
+#define PPC_LIKELY(x) __builtin_expect(!!(x), 1)
+#else
+#define PPC_LIKELY(x) (x)
+#endif
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/cpu.h"
 #include <stdio.h>
@@ -282,14 +287,17 @@ PPC_PSQ_INLINE f64 psq_dequant(f64 value, s32 scale) {
     return (f64)(f32)(value * psq_scale_f64(-scale));
 }
 
-PPC_PSQ_INLINE f64 psq_load_f32(CPUState* cpu, u32 ea) {
-    const u32 bits = psq_mem_read32(cpu, ea);
+PPC_PSQ_INLINE f64 psq_load_f32_bits(u32 bits) {
     const u32 exponent = (bits >> 23) & 0xFFu;
     // Normal single values convert exactly with the host conversion; keep the
     // software path for zero/subnormal/NaN/infinity edge cases.
-    if (exponent != 0u && exponent != 0xFFu)
+    if (PPC_LIKELY(exponent != 0u && exponent != 0xFFu))
         return (f64)f32_value(bits);
     return f64_value(convert_to_double(bits));
+}
+
+PPC_PSQ_INLINE f64 psq_load_f32(CPUState* cpu, u32 ea) {
+    return psq_load_f32_bits(psq_mem_read32(cpu, ea));
 }
 
 PPC_PSQ_INLINE f64 psq_load_value(CPUState* cpu, u32 ea, u8 type, s32 scale) {
@@ -376,13 +384,20 @@ bool ppc_psq_load(CPUState* cpu, u8 frD, u32 ea, bool w, u8 gqr_index, bool inde
         return false;
 
     u32 gqr = cpu->gqr[gqr_index & 7u];
-    s32 scale = gqr_scale(gqr >> 24);
     u8 type = (u8)((gqr >> 16) & 7u);
-    if (type == 0u) {
-        cpu->fpr[frD] = psq_load_f32(cpu, ea);
-        cpu->ps1[frD] = w ? 1.0 : psq_load_f32(cpu, ea + 4u);
+    if (PPC_LIKELY(type == 0u)) {
+        // Common float GQR: translate both lanes in one RAM lookup.
+        u8* ptr = psq_fast_ptr(cpu, ea, w ? 4u : 8u);
+        if (PPC_LIKELY(ptr != NULL)) {
+            cpu->fpr[frD] = psq_load_f32_bits(read_be32(ptr));
+            cpu->ps1[frD] = w ? 1.0 : psq_load_f32_bits(read_be32(ptr + 4u));
+        } else {
+            cpu->fpr[frD] = psq_load_f32(cpu, ea);
+            cpu->ps1[frD] = w ? 1.0 : psq_load_f32(cpu, ea + 4u);
+        }
         return true;
     }
+    s32 scale = gqr_scale(gqr >> 24);
     u32 size = s_psq_type_size[type];
     if (size == 0) { /* invalid GQR type: both lanes read as 0.0 */
         cpu->fpr[frD] = 0.0;
@@ -400,17 +415,24 @@ bool ppc_psq_store(CPUState* cpu, u8 frS, u32 ea, bool w, u8 gqr_index, bool ind
         return false;
 
     u32 gqr = cpu->gqr[gqr_index & 7u];
-    s32 scale = gqr_scale(gqr >> 8);
     u8 type = (u8)(gqr & 7u);
-    if (type == 0u) {
-        psq_mem_write32(cpu, ea, convert_to_single_ftz(f64_bits(cpu->fpr[frS])));
-        if (!w)
-            psq_mem_write32(cpu, ea + 4u, convert_to_single_ftz(f64_bits(cpu->ps1[frS])));
+    if (PPC_LIKELY(type == 0u)) {
+        u8* ptr = g_mem_write_journal ? NULL : psq_fast_ptr(cpu, ea, w ? 4u : 8u);
+        if (PPC_LIKELY(ptr != NULL)) {
+            write_be32(ptr, convert_to_single_ftz(f64_bits(cpu->fpr[frS])));
+            if (!w)
+                write_be32(ptr + 4u, convert_to_single_ftz(f64_bits(cpu->ps1[frS])));
+        } else {
+            psq_mem_write32(cpu, ea, convert_to_single_ftz(f64_bits(cpu->fpr[frS])));
+            if (!w)
+                psq_mem_write32(cpu, ea + 4u, convert_to_single_ftz(f64_bits(cpu->ps1[frS])));
+        }
         return true;
     }
     if (s_psq_type_size[type] == 0) /* invalid GQR type: nothing is stored */
         return true;
 
+    s32 scale = gqr_scale(gqr >> 8);
     psq_store_pair(cpu, ea, type, scale, cpu->fpr[frS], cpu->ps1[frS], w);
     return true;
 }
