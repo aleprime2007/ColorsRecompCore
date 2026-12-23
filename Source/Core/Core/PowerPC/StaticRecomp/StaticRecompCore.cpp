@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 
 #include "Common/Config/Config.h"
 #include "Common/DynamicLibrary.h"
@@ -26,6 +27,23 @@
 
 
 StaticRecompCore* g_static_recomp_core = nullptr;
+
+bool StaticRecompCore::GameIdMatchesModule(const std::string& game_id,
+                                           const char* module_game_id)
+{
+  if (game_id.empty())
+    return true;
+  if (!module_game_id || !*module_game_id)
+    return false;
+  const std::string_view running(game_id);
+  const std::string_view module(module_game_id);
+  if (running == module)
+    return true;
+  const auto is_colors_id = [](std::string_view id) {
+    return id == "SNCE8P" || id == "SNCP8P" || id == "SNCJ8P";
+  };
+  return is_colors_id(running) && is_colors_id(module);
+}
 
 bool StaticRecompCore::IsModuleActive() const
 {
@@ -123,8 +141,27 @@ void StaticRecompCore::LoadModule()
   }
   else if (!game_id.empty())
   {
-    path = Common::DynamicLibrary::GetUnprefixedFilename(
-        (File::GetUserPath(D_USER_IDX) + "StaticRecompModules/g" + game_id + "_recomp").c_str());
+    const auto module_path_for = [](std::string_view id) {
+      return Common::DynamicLibrary::GetUnprefixedFilename(
+          (File::GetUserPath(D_USER_IDX) + "StaticRecompModules/g" +
+           std::string(id) + "_recomp").c_str());
+    };
+    path = module_path_for(game_id);
+    const bool is_colors_id = game_id == "SNCE8P" || game_id == "SNCP8P" || game_id == "SNCJ8P";
+    if (!File::Exists(path) && is_colors_id)
+    {
+      for (const char* alias : {"SNCE8P", "SNCP8P", "SNCJ8P"})
+      {
+        if (game_id == alias)
+          continue;
+        const std::string candidate = module_path_for(alias);
+        if (File::Exists(candidate))
+        {
+          path = candidate;
+          break;
+        }
+      }
+    }
   }
 
   if (path.empty() || !File::Exists(path))
@@ -165,7 +202,8 @@ void StaticRecompCore::LoadModule()
     return reject("no dispatch entry or empty code ranges");
   if (!desc->chunk_ranges || desc->num_chunk_ranges == 0 || !desc->chunk_hashes)
     return reject("no chunk ranges/hashes (required for the SMC guard)");
-  if (!std::getenv("STATICRECOMP_MODULE") && !game_id.empty() && game_id != desc->game_id)
+  if (!std::getenv("STATICRECOMP_MODULE") && !game_id.empty() &&
+      !GameIdMatchesModule(game_id, desc->game_id))
     return reject(fmt::format("module game_id '{}' != running game '{}'", desc->game_id, game_id));
 
   m_module = desc;

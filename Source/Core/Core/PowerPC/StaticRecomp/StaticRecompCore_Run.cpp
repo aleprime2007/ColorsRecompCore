@@ -58,7 +58,8 @@ void StaticRecompCore::Run()
   InitLookupTable(m_guest.ram_size, m_guest.exram_size);
 
   const std::string initial_game_id = SConfig::GetInstance().GetGameID();
-  m_module_active = m_module && (initial_game_id.empty() || initial_game_id == m_module->game_id);
+  m_module_active =
+      m_module && (initial_game_id.empty() || GameIdMatchesModule(initial_game_id, m_module->game_id));
 
   if (!m_module_active && m_fallback_jit)
   {
@@ -70,7 +71,8 @@ void StaticRecompCore::Run()
   {
     core_timing.Advance();
     const std::string current_game_id = SConfig::GetInstance().GetGameID();
-    m_module_active = m_module && (current_game_id.empty() || current_game_id == m_module->game_id);
+    m_module_active =
+        m_module && (current_game_id.empty() || GameIdMatchesModule(current_game_id, m_module->game_id));
     // Physical-mode guest code (for example an rfi into a MEM1 address with
     // translation off) uses 0x0xxxxxxx; the module's text is described at the
     // cached 0x8xxxxxxx alias.

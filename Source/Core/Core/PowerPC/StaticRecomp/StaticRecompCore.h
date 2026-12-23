@@ -97,6 +97,7 @@ private:
   };
 
   void LoadModule();
+  static bool GameIdMatchesModule(const std::string& game_id, const char* module_game_id);
 
   // D4 SMC guard, verify-on-entry model. Every chunk starts Unverified; the
   // first native dispatch into it hashes its guest RAM against the module's
