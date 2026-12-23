@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
+#include <vector>
 
 #include "Common/Config/Config.h"
 #include "Common/DynamicLibrary.h"
@@ -26,6 +27,41 @@
 #endif
 
 
+#ifndef MODERNGEKKO_REQUIRED_DISC_IDS
+#define MODERNGEKKO_REQUIRED_DISC_IDS ""
+#endif
+
+namespace
+{
+std::vector<std::string_view> ConfiguredDiscIds()
+{
+  std::vector<std::string_view> ids;
+  constexpr std::string_view configured = MODERNGEKKO_REQUIRED_DISC_IDS;
+  std::size_t start = 0;
+  while (start < configured.size())
+  {
+    const std::size_t comma = configured.find(',', start);
+    const std::size_t end = comma == std::string_view::npos ? configured.size() : comma;
+    if (end > start)
+      ids.push_back(configured.substr(start, end - start));
+    if (comma == std::string_view::npos)
+      break;
+    start = comma + 1;
+  }
+  return ids;
+}
+
+bool IsConfiguredDiscId(std::string_view id)
+{
+  if (id.empty())
+    return false;
+  for (const std::string_view configured : ConfiguredDiscIds())
+    if (configured == id)
+      return true;
+  return false;
+}
+}  // namespace
+
 StaticRecompCore* g_static_recomp_core = nullptr;
 
 bool StaticRecompCore::GameIdMatchesModule(const std::string& game_id,
@@ -39,10 +75,7 @@ bool StaticRecompCore::GameIdMatchesModule(const std::string& game_id,
   const std::string_view module(module_game_id);
   if (running == module)
     return true;
-  const auto is_colors_id = [](std::string_view id) {
-    return id == "SNCE8P" || id == "SNCP8P" || id == "SNCJ8P";
-  };
-  return is_colors_id(running) && is_colors_id(module);
+  return IsConfiguredDiscId(running) && IsConfiguredDiscId(module);
 }
 
 bool StaticRecompCore::IsModuleActive() const
@@ -147,10 +180,9 @@ void StaticRecompCore::LoadModule()
            std::string(id) + "_recomp").c_str());
     };
     path = module_path_for(game_id);
-    const bool is_colors_id = game_id == "SNCE8P" || game_id == "SNCP8P" || game_id == "SNCJ8P";
-    if (!File::Exists(path) && is_colors_id)
+    if (!File::Exists(path) && IsConfiguredDiscId(game_id))
     {
-      for (const char* alias : {"SNCE8P", "SNCP8P", "SNCJ8P"})
+      for (const std::string_view alias : ConfiguredDiscIds())
       {
         if (game_id == alias)
           continue;
