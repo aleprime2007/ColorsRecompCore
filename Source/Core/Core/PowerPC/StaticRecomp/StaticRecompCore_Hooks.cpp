@@ -106,8 +106,11 @@ void StaticRecompCore::HookExternalWrite(CPUState* cpu, u32 ea, u64 value, u8 si
         GPFifo::GATHER_PIPE_SIZE)
     {
       core->m_system.GetGPFifo().UpdateGatherPipe();
-      core->m_system.GetJitInterface().CompileExceptionCheck(
-          JitInterface::ExceptionType::FIFOWrite);
+      if (!core->m_module_active)
+      {
+        core->m_system.GetJitInterface().CompileExceptionCheck(
+            JitInterface::ExceptionType::FIFOWrite);
+      }
     }
     return;
   }
@@ -215,15 +218,21 @@ void StaticRecompCore::HookExternalWriteGxBytes(CPUState* cpu, const u8* data, u
         GPFifo::GATHER_PIPE_EXTRA_SIZE)
     {
       core->m_system.GetGPFifo().UpdateGatherPipe();
-      core->m_system.GetJitInterface().CompileExceptionCheck(
-          JitInterface::ExceptionType::FIFOWrite);
+      if (!core->m_module_active)
+      {
+        core->m_system.GetJitInterface().CompileExceptionCheck(
+            JitInterface::ExceptionType::FIFOWrite);
+      }
     }
   }
   if (static_cast<size_t>(ppc_state.gather_pipe_ptr - base) >= GPFifo::GATHER_PIPE_SIZE)
   {
     core->m_system.GetGPFifo().UpdateGatherPipe();
-    core->m_system.GetJitInterface().CompileExceptionCheck(
-        JitInterface::ExceptionType::FIFOWrite);
+    if (!core->m_module_active)
+    {
+      core->m_system.GetJitInterface().CompileExceptionCheck(
+          JitInterface::ExceptionType::FIFOWrite);
+    }
   }
 }
 

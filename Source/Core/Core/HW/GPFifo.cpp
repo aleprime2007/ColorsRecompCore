@@ -89,22 +89,39 @@ void GPFifoManager::UpdateGatherPipe()
   auto& processor_interface = system.GetProcessorInterface();
 
   size_t pipe_count = GetGatherPipeCount();
-  size_t processed;
+  size_t processed = 0;
   u32 chunks = 0;
-  for (processed = 0; pipe_count >= GATHER_PIPE_SIZE; processed += GATHER_PIPE_SIZE)
+  const size_t full_bytes = pipe_count - (pipe_count % GATHER_PIPE_SIZE);
+  const u32 wp = processor_interface.m_fifo_cpu_write_pointer;
+  const u32 end = processor_interface.m_fifo_cpu_end;
+  if (full_bytes != 0 && wp <= end && end - wp >= full_bytes)
   {
-    // copy the GatherPipe
-    memory.CopyToEmu(processor_interface.m_fifo_cpu_write_pointer, m_gather_pipe + processed,
-                     GATHER_PIPE_SIZE);
-    pipe_count -= GATHER_PIPE_SIZE;
+    // Common non-wrapping case: one bulk copy instead of one CopyToEmu per
+    // 32-byte gather-pipe burst.
+    memory.CopyToEmu(wp, m_gather_pipe, static_cast<u32>(full_bytes));
+    processor_interface.m_fifo_cpu_write_pointer =
+        wp + static_cast<u32>(full_bytes);
+    processed = full_bytes;
+    pipe_count -= full_bytes;
+    chunks = static_cast<u32>(full_bytes / GATHER_PIPE_SIZE);
+  }
+  else
+  {
+    for (; pipe_count >= GATHER_PIPE_SIZE; processed += GATHER_PIPE_SIZE)
+    {
+      // copy the GatherPipe
+      memory.CopyToEmu(processor_interface.m_fifo_cpu_write_pointer, m_gather_pipe + processed,
+                       GATHER_PIPE_SIZE);
+      pipe_count -= GATHER_PIPE_SIZE;
 
-    // increase the CPUWritePointer
-    if (processor_interface.m_fifo_cpu_write_pointer == processor_interface.m_fifo_cpu_end)
-      processor_interface.m_fifo_cpu_write_pointer = processor_interface.m_fifo_cpu_base;
-    else
-      processor_interface.m_fifo_cpu_write_pointer += GATHER_PIPE_SIZE;
+      // increase the CPUWritePointer
+      if (processor_interface.m_fifo_cpu_write_pointer == processor_interface.m_fifo_cpu_end)
+        processor_interface.m_fifo_cpu_write_pointer = processor_interface.m_fifo_cpu_base;
+      else
+        processor_interface.m_fifo_cpu_write_pointer += GATHER_PIPE_SIZE;
 
-    ++chunks;
+      ++chunks;
+    }
   }
   if (chunks != 0)
     system.GetCommandProcessor().GatherPipeBursted(chunks);

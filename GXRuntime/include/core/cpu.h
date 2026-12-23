@@ -153,16 +153,27 @@ struct CPUState {
 #include <stdio.h>
 
 typedef void (*PPCMemWriteJournal)(u32 offset, u32 size, void* user);
-extern PPCMemWriteJournal g_mem_write_journal;
-extern void* g_mem_write_journal_user;
+#if defined(__GNUC__) || defined(__clang__)
+#define GXRUNTIME_INTERNAL_VAR __attribute__((visibility("hidden")))
+#else
+#define GXRUNTIME_INTERNAL_VAR
+#endif
+extern GXRUNTIME_INTERNAL_VAR PPCMemWriteJournal g_mem_write_journal;
+extern GXRUNTIME_INTERNAL_VAR void* g_mem_write_journal_user;
+/* Fastmem page table, installed by the embedding module dispatch when the
+ * chassis RAM/exram views share Dolphin's physical fastmem reservation.
+ * Each u16 entry is the number of valid bytes in that 4 KiB page (4096 for
+ * a fully mapped page, 0 for an invalid page). Index encodes bit31 as bit18
+ * and ignores bit30, matching the cached/uncached aliases. A zeroed table
+ * disables the shortcut and falls back to the generic translation. */
+#define PPC_FASTMEM_PAGE_TABLE_ENTRIES (1u << 20)
+extern GXRUNTIME_INTERNAL_VAR u16 g_ppc_fastmem_pages[PPC_FASTMEM_PAGE_TABLE_ENTRIES];
+void ppc_set_fastmem_arena(u8* ram, u8* exram, u32 ram_size, u32 exram_size);
 
-static GXRUNTIME_ALWAYS_INLINE u8* get_ram_ptr(CPUState* cpu, u32 addr, u32 size, u32* out_offset) {
-    // The physical fastmem arena places MEM1 at +0 and MEM2 at +0x10000000,
-    // so a single masked offset addresses both. Reject addresses with the
-    // cached bit clear (MMIO/physical mode goes through the external hooks).
+static __attribute__((noinline, cold)) u8* get_ram_ptr_slow(CPUState* cpu, u32 addr, u32 size, u32* out_offset) {
     const u32 offset = addr & 0x3FFFFFFFu;
-    if (GXRUNTIME_LIKELY((addr & 0x80000000u) != 0u)) {
-        if (GXRUNTIME_LIKELY(offset <= cpu->ram_size - size)) {
+    if ((addr & 0x80000000u) != 0u) {
+        if (offset <= cpu->ram_size - size) {
             if (out_offset) *out_offset = offset;
             return cpu->ram + offset;
         }
@@ -176,96 +187,145 @@ static GXRUNTIME_ALWAYS_INLINE u8* get_ram_ptr(CPUState* cpu, u32 addr, u32 size
     return NULL;
 }
 
-static GXRUNTIME_ALWAYS_INLINE u64 mem_read64(CPUState* cpu, u32 addr) {
-    u8* ptr = get_ram_ptr(cpu, addr, 8, NULL);
+static GXRUNTIME_ALWAYS_INLINE bool fastmem_ok(u32 addr, u32 size) {
+    return (addr & 0xFFFu) + size <= (u32)g_ppc_fastmem_pages[addr >> 12];
+}
+
+static GXRUNTIME_ALWAYS_INLINE u8* get_ram_ptr(CPUState* cpu, u32 addr, u32 size, u32* out_offset) {
+    if (GXRUNTIME_LIKELY(fastmem_ok(addr, size))) {
+        const u32 offset = addr & 0x3FFFFFFFu;
+        if (out_offset) *out_offset = (offset < 0x10000000u) ? offset : (u32)-1;
+        return cpu->ram + offset;
+    }
+    return get_ram_ptr_slow(cpu, addr, size, out_offset);
+}
+
+static __attribute__((noinline, cold)) u64 mem_read64_slow(CPUState* cpu, u32 addr) {
+    u8* ptr = get_ram_ptr_slow(cpu, addr, 8, NULL);
     if (!GXRUNTIME_LIKELY(ptr != NULL)) {
-        if (cpu->external_read)
-            return cpu->external_read(cpu, addr, 8);
+        if (cpu->external_read) return cpu->external_read(cpu, addr, 8);
         return 0;
     }
     return read_be64(ptr);
 }
-
-static GXRUNTIME_ALWAYS_INLINE void mem_write64(CPUState* cpu, u32 addr, u64 value) {
+static GXRUNTIME_ALWAYS_INLINE u64 mem_read64(CPUState* cpu, u32 addr) {
+    if (GXRUNTIME_LIKELY(fastmem_ok(addr, 8)))
+        return read_be64(cpu->ram + (addr & 0x3FFFFFFFu));
+    return mem_read64_slow(cpu, addr);
+}
+static __attribute__((noinline, cold)) void mem_write64_slow(CPUState* cpu, u32 addr, u64 value) {
     u32 offset;
-    u8* ptr = get_ram_ptr(cpu, addr, 8, &offset);
+    u8* ptr = get_ram_ptr_slow(cpu, addr, 8, &offset);
     if (!GXRUNTIME_LIKELY(ptr != NULL)) {
-        if (cpu->external_write) {
-            cpu->external_write(cpu, addr, value, 8);
-        }
+        if (cpu->external_write) cpu->external_write(cpu, addr, value, 8);
         return;
     }
-    if (!GXRUNTIME_LIKELY(!g_mem_write_journal) && offset != (u32)-1) g_mem_write_journal(offset, 8, g_mem_write_journal_user);
+    if (!GXRUNTIME_LIKELY(!g_mem_write_journal) && offset != (u32)-1)
+        g_mem_write_journal(offset, 8, g_mem_write_journal_user);
     write_be64(ptr, value);
 }
+static GXRUNTIME_ALWAYS_INLINE void mem_write64(CPUState* cpu, u32 addr, u64 value) {
+    if (GXRUNTIME_LIKELY(fastmem_ok(addr, 8) && !g_mem_write_journal)) {
+        write_be64(cpu->ram + (addr & 0x3FFFFFFFu), value);
+        return;
+    }
+    mem_write64_slow(cpu, addr, value);
+}
 
-static GXRUNTIME_ALWAYS_INLINE u32 mem_read32(CPUState* cpu, u32 addr) {
-    u8* ptr = get_ram_ptr(cpu, addr, 4, NULL);
+static __attribute__((noinline, cold)) u32 mem_read32_slow(CPUState* cpu, u32 addr) {
+    u8* ptr = get_ram_ptr_slow(cpu, addr, 4, NULL);
     if (!GXRUNTIME_LIKELY(ptr != NULL)) {
-        if (cpu->external_read)
-            return (u32)cpu->external_read(cpu, addr, 4);
+        if (cpu->external_read) return (u32)cpu->external_read(cpu, addr, 4);
         return 0;
     }
     return read_be32(ptr);
 }
-
-static GXRUNTIME_ALWAYS_INLINE void mem_write32(CPUState* cpu, u32 addr, u32 value) {
+static GXRUNTIME_ALWAYS_INLINE u32 mem_read32(CPUState* cpu, u32 addr) {
+    if (GXRUNTIME_LIKELY(fastmem_ok(addr, 4)))
+        return read_be32(cpu->ram + (addr & 0x3FFFFFFFu));
+    return mem_read32_slow(cpu, addr);
+}
+static __attribute__((noinline, cold)) void mem_write32_slow(CPUState* cpu, u32 addr, u32 value) {
     u32 offset;
-    u8* ptr = get_ram_ptr(cpu, addr, 4, &offset);
+    u8* ptr = get_ram_ptr_slow(cpu, addr, 4, &offset);
     if (!GXRUNTIME_LIKELY(ptr != NULL)) {
-        if (cpu->external_write) {
-            cpu->external_write(cpu, addr, value, 4);
-        }
+        if (cpu->external_write) cpu->external_write(cpu, addr, value, 4);
         return;
     }
-    if (!GXRUNTIME_LIKELY(!g_mem_write_journal) && offset != (u32)-1) g_mem_write_journal(offset, 4, g_mem_write_journal_user);
+    if (!GXRUNTIME_LIKELY(!g_mem_write_journal) && offset != (u32)-1)
+        g_mem_write_journal(offset, 4, g_mem_write_journal_user);
     write_be32(ptr, value);
 }
+static GXRUNTIME_ALWAYS_INLINE void mem_write32(CPUState* cpu, u32 addr, u32 value) {
+    if (GXRUNTIME_LIKELY(fastmem_ok(addr, 4) && !g_mem_write_journal)) {
+        write_be32(cpu->ram + (addr & 0x3FFFFFFFu), value);
+        return;
+    }
+    mem_write32_slow(cpu, addr, value);
+}
 
-static GXRUNTIME_ALWAYS_INLINE u16 mem_read16(CPUState* cpu, u32 addr) {
-    u8* ptr = get_ram_ptr(cpu, addr, 2, NULL);
+static __attribute__((noinline, cold)) u16 mem_read16_slow(CPUState* cpu, u32 addr) {
+    u8* ptr = get_ram_ptr_slow(cpu, addr, 2, NULL);
     if (!GXRUNTIME_LIKELY(ptr != NULL)) {
-        if (cpu->external_read)
-            return (u16)cpu->external_read(cpu, addr, 2);
+        if (cpu->external_read) return (u16)cpu->external_read(cpu, addr, 2);
         return 0;
     }
     return read_be16(ptr);
 }
-
-static GXRUNTIME_ALWAYS_INLINE void mem_write16(CPUState* cpu, u32 addr, u16 value) {
+static GXRUNTIME_ALWAYS_INLINE u16 mem_read16(CPUState* cpu, u32 addr) {
+    if (GXRUNTIME_LIKELY(fastmem_ok(addr, 2)))
+        return read_be16(cpu->ram + (addr & 0x3FFFFFFFu));
+    return mem_read16_slow(cpu, addr);
+}
+static __attribute__((noinline, cold)) void mem_write16_slow(CPUState* cpu, u32 addr, u16 value) {
     u32 offset;
-    u8* ptr = get_ram_ptr(cpu, addr, 2, &offset);
+    u8* ptr = get_ram_ptr_slow(cpu, addr, 2, &offset);
     if (!GXRUNTIME_LIKELY(ptr != NULL)) {
-        if (cpu->external_write) {
-            cpu->external_write(cpu, addr, value, 2);
-        }
+        if (cpu->external_write) cpu->external_write(cpu, addr, value, 2);
         return;
     }
-    if (!GXRUNTIME_LIKELY(!g_mem_write_journal) && offset != (u32)-1) g_mem_write_journal(offset, 2, g_mem_write_journal_user);
+    if (!GXRUNTIME_LIKELY(!g_mem_write_journal) && offset != (u32)-1)
+        g_mem_write_journal(offset, 2, g_mem_write_journal_user);
     write_be16(ptr, value);
 }
+static GXRUNTIME_ALWAYS_INLINE void mem_write16(CPUState* cpu, u32 addr, u16 value) {
+    if (GXRUNTIME_LIKELY(fastmem_ok(addr, 2) && !g_mem_write_journal)) {
+        write_be16(cpu->ram + (addr & 0x3FFFFFFFu), value);
+        return;
+    }
+    mem_write16_slow(cpu, addr, value);
+}
 
-static GXRUNTIME_ALWAYS_INLINE u8 mem_read8(CPUState* cpu, u32 addr) {
-    u8* ptr = get_ram_ptr(cpu, addr, 1, NULL);
+static __attribute__((noinline, cold)) u8 mem_read8_slow(CPUState* cpu, u32 addr) {
+    u8* ptr = get_ram_ptr_slow(cpu, addr, 1, NULL);
     if (!GXRUNTIME_LIKELY(ptr != NULL)) {
-        if (cpu->external_read)
-            return (u8)cpu->external_read(cpu, addr, 1);
+        if (cpu->external_read) return (u8)cpu->external_read(cpu, addr, 1);
         return 0;
     }
     return *ptr;
 }
-
-static GXRUNTIME_ALWAYS_INLINE void mem_write8(CPUState* cpu, u32 addr, u8 value) {
+static GXRUNTIME_ALWAYS_INLINE u8 mem_read8(CPUState* cpu, u32 addr) {
+    if (GXRUNTIME_LIKELY(fastmem_ok(addr, 1)))
+        return ((const GuestMemAccess*)(cpu->ram + (addr & 0x3FFFFFFFu)))->b;
+    return mem_read8_slow(cpu, addr);
+}
+static __attribute__((noinline, cold)) void mem_write8_slow(CPUState* cpu, u32 addr, u8 value) {
     u32 offset;
-    u8* ptr = get_ram_ptr(cpu, addr, 1, &offset);
+    u8* ptr = get_ram_ptr_slow(cpu, addr, 1, &offset);
     if (!GXRUNTIME_LIKELY(ptr != NULL)) {
-        if (cpu->external_write) {
-            cpu->external_write(cpu, addr, value, 1);
-        }
+        if (cpu->external_write) cpu->external_write(cpu, addr, value, 1);
         return;
     }
-    if (!GXRUNTIME_LIKELY(!g_mem_write_journal) && offset != (u32)-1) g_mem_write_journal(offset, 1, g_mem_write_journal_user);
+    if (!GXRUNTIME_LIKELY(!g_mem_write_journal) && offset != (u32)-1)
+        g_mem_write_journal(offset, 1, g_mem_write_journal_user);
     *ptr = value;
+}
+static GXRUNTIME_ALWAYS_INLINE void mem_write8(CPUState* cpu, u32 addr, u8 value) {
+    if (GXRUNTIME_LIKELY(fastmem_ok(addr, 1) && !g_mem_write_journal)) {
+        ((GuestMemAccess*)(cpu->ram + (addr & 0x3FFFFFFFu)))->b = value;
+        return;
+    }
+    mem_write8_slow(cpu, addr, value);
 }
 
 #undef GXRUNTIME_ALWAYS_INLINE
@@ -371,26 +431,28 @@ void ppc_memory_fence(void);
 /* DolRecomp output calls the *_inline spelling for these three helpers.  The
  * implementations live in cpu.c; forwarding keeps older generated code
  * compiling against this runtime without changing semantics. */
-static inline bool ppc_fp_available_inline(CPUState* cpu, u32 cia) {
+static __attribute__((always_inline)) inline bool ppc_fp_available_inline(CPUState* cpu, u32 cia) {
     if (GXRUNTIME_LIKELY((cpu->msr & PPC_MSR_FP) != 0u || !g_ppc_lazy_fp_enabled))
         return true;
     return ppc_fp_available(cpu, cia);
 }
 
 static inline f64 ppc_psq_load_f32_hdr(u32 bits) {
-    const u32 exponent = (bits >> 23) & 0xFFu;
-    if (GXRUNTIME_LIKELY(exponent != 0u && exponent != 0xFFu))
+    const u32 a = bits & 0x7FFFFFFFu;
+    if (GXRUNTIME_LIKELY(a - 0x00800000u <= 0x7EFFFFFFu || a == 0u))
         return (f64)f32_value(bits);
     return f64_value(convert_to_double(bits));
 }
 
-static inline bool ppc_psq_load_inline(CPUState* cpu, u8 frD, u32 ea, bool w,
+static __attribute__((always_inline)) inline bool ppc_psq_load_inline(CPUState* cpu, u8 frD, u32 ea, bool w,
                                        u8 gqr_index, bool indexed, u32 cia) {
     if (GXRUNTIME_LIKELY(!indexed && (cpu->hid2 & PPC_HID2_LSQE) != 0u)) {
         const u32 gqr = cpu->gqr[gqr_index & 7u];
         if (GXRUNTIME_LIKELY((u8)((gqr >> 16) & 7u) == 0u)) {
-            u8* ptr = get_ram_ptr(cpu, ea, w ? 4u : 8u, NULL);
-            if (GXRUNTIME_LIKELY(ptr != NULL)) {
+            const u32 _off = ea & 0x3FFFFFFFu;
+            const u32 _sz = w ? 4u : 8u;
+            if (GXRUNTIME_LIKELY(fastmem_ok(ea, _sz))) {
+                u8* ptr = cpu->ram + _off;
                 cpu->fpr[frD] = ppc_psq_load_f32_hdr(read_be32(ptr));
                 cpu->ps1[frD] = w ? 1.0 : ppc_psq_load_f32_hdr(read_be32(ptr + 4u));
                 return true;
@@ -400,14 +462,16 @@ static inline bool ppc_psq_load_inline(CPUState* cpu, u8 frD, u32 ea, bool w,
     return ppc_psq_load(cpu, frD, ea, w, gqr_index, indexed, cia);
 }
 
-static inline bool ppc_psq_store_inline(CPUState* cpu, u8 frS, u32 ea, bool w,
+static __attribute__((always_inline)) inline bool ppc_psq_store_inline(CPUState* cpu, u8 frS, u32 ea, bool w,
                                         u8 gqr_index, bool indexed, u32 cia) {
     if (GXRUNTIME_LIKELY(!g_mem_write_journal && !indexed &&
                          (cpu->hid2 & PPC_HID2_LSQE) != 0u)) {
         const u32 gqr = cpu->gqr[gqr_index & 7u];
         if (GXRUNTIME_LIKELY((gqr & 7u) == 0u)) {
-            u8* ptr = get_ram_ptr(cpu, ea, w ? 4u : 8u, NULL);
-            if (GXRUNTIME_LIKELY(ptr != NULL)) {
+            const u32 _off = ea & 0x3FFFFFFFu;
+            const u32 _sz = w ? 4u : 8u;
+            if (GXRUNTIME_LIKELY(fastmem_ok(ea, _sz))) {
+                u8* ptr = cpu->ram + _off;
                 write_be32(ptr, convert_to_single_ftz(f64_bits(cpu->fpr[frS])));
                 if (!w)
                     write_be32(ptr + 4u, convert_to_single_ftz(f64_bits(cpu->ps1[frS])));

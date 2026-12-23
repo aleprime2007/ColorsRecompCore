@@ -55,37 +55,77 @@ static inline u64 bswap64(u64 v) {
 }
 
 // big-endian read/write
+/* Guest-memory accesses use a dedicated union type so the compiler can see
+ * that stores into RAM cannot alias CPUState fields (u32/f64/pointers).
+ * All access widths share one union type so different-width guest accesses
+ * to the same address still overlap in the alias analysis. */
+#if defined(_MSC_VER)
+#pragma pack(push, 1)
+typedef union GuestMemAccess {
+    u8 b;
+    u16 h;
+    u32 w;
+    u64 d;
+} GuestMemAccess;
+#pragma pack(pop)
+#else
+typedef union __attribute__((packed, aligned(1))) GuestMemAccess {
+    u8 b;
+    u16 h;
+    u32 w;
+    u64 d;
+} GuestMemAccess;
+#endif
+
 static inline u16 read_be16(const u8* p) {
-    u16 v;
-    memcpy(&v, p, 2);
+    const u16 v = ((const GuestMemAccess*)p)->h;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    return v;
+#else
     return bswap16(v);
+#endif
 }
 
 static inline u32 read_be32(const u8* p) {
-    u32 v;
-    memcpy(&v, p, 4);
+    const u32 v = ((const GuestMemAccess*)p)->w;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    return v;
+#else
     return bswap32(v);
+#endif
 }
 
 static inline u64 read_be64(const u8* p) {
-    u64 v;
-    memcpy(&v, p, 8);
+    const u64 v = ((const GuestMemAccess*)p)->d;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    return v;
+#else
     return bswap64(v);
+#endif
 }
 
 static inline void write_be16(u8* p, u16 v) {
-    u16 swapped = bswap16(v);
-    memcpy(p, &swapped, 2);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    ((GuestMemAccess*)p)->h = v;
+#else
+    ((GuestMemAccess*)p)->h = bswap16(v);
+#endif
 }
 
 static inline void write_be32(u8* p, u32 v) {
-    u32 swapped = bswap32(v);
-    memcpy(p, &swapped, 4);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    ((GuestMemAccess*)p)->w = v;
+#else
+    ((GuestMemAccess*)p)->w = bswap32(v);
+#endif
 }
 
 static inline void write_be64(u8* p, u64 v) {
-    u64 swapped = bswap64(v);
-    memcpy(p, &swapped, 8);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    ((GuestMemAccess*)p)->d = v;
+#else
+    ((GuestMemAccess*)p)->d = bswap64(v);
+#endif
 }
 
 static inline f32 f32_value(u32 bits) {

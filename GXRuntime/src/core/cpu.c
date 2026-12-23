@@ -27,7 +27,60 @@
  * NULL and zero-cost unless installed; the chassis resolves the setter by name
  * via dlsym, so its absence simply disables lockstep. `offset` is the RAM byte
  * offset (into cpu->ram) about to be written, `size` the width in bytes. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
 PPCMemWriteJournal g_mem_write_journal = NULL;
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
+u16 g_ppc_fastmem_pages[PPC_FASTMEM_PAGE_TABLE_ENTRIES];
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
+static u8* s_fastmem_ram_cached = NULL;
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
+static u8* s_fastmem_exram_cached = NULL;
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
+static u32 s_fastmem_ram_size = 0;
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
+static u32 s_fastmem_exram_size = 0;
+
+void ppc_set_fastmem_arena(u8* ram, u8* exram, u32 ram_size, u32 exram_size) {
+    const bool arena = exram == ram + 0x10000000u;
+    const u32 rs = arena ? ram_size : 0u;
+    const u32 xs = arena ? exram_size : 0u;
+    if (s_fastmem_ram_cached == ram && s_fastmem_exram_cached == exram &&
+        s_fastmem_ram_size == rs && s_fastmem_exram_size == xs)
+        return;
+    s_fastmem_ram_cached = ram;
+    s_fastmem_exram_cached = exram;
+    s_fastmem_ram_size = rs;
+    s_fastmem_exram_size = xs;
+    memset(g_ppc_fastmem_pages, 0, sizeof(g_ppc_fastmem_pages));
+    if (!arena)
+        return;
+    const u32 pages1 = ram_size >> 12;
+    const u32 pages2 = exram_size >> 12;
+    /* Direct address>>12 table: cached and uncached aliases in 0x8/0xC and 0x9/0xD. */
+    for (u32 i = 0; i < pages1; ++i) {
+        g_ppc_fastmem_pages[0x80000u + i] = 4096u;
+        g_ppc_fastmem_pages[0xC0000u + i] = 4096u;
+    }
+    for (u32 i = 0; i < pages2; ++i) {
+        g_ppc_fastmem_pages[0x90000u + i] = 4096u;
+        g_ppc_fastmem_pages[0xD0000u + i] = 4096u;
+    }
+}
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
 void* g_mem_write_journal_user = NULL;
 GXRUNTIME_PUBLIC void ppc_set_mem_write_journal(PPCMemWriteJournal fn, void* user) {
     g_mem_write_journal = fn;
@@ -129,6 +182,9 @@ void ppc_program_exception(CPUState* cpu, u32 cause, u32 cia) {
     ppc_take_exception(cpu, PPC_EXC_PROGRAM, PPC_VECTOR_PROGRAM, cia, cause);
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
 bool g_ppc_lazy_fp_enabled = true;
 
 void ppc_lazy_fp_set_enabled(bool enabled) {
@@ -404,7 +460,20 @@ bool ppc_psq_load(CPUState* cpu, u8 frD, u32 ea, bool w, u8 gqr_index, bool inde
         cpu->ps1[frD] = 0.0;
         return true;
     }
-
+    // Quantized load: resolve both lanes with one address translation.
+    u8* ptr = psq_fast_ptr(cpu, ea, size * (w ? 1u : 2u));
+    if (PPC_LIKELY(ptr != NULL)) {
+        f64 lane0, lane1 = 1.0;
+        switch (type) {
+        case 4: lane0 = psq_dequant((f64)ptr[0], scale); if (!w) lane1 = psq_dequant((f64)ptr[1], scale); break;
+        case 5: lane0 = psq_dequant((f64)read_be16(ptr), scale); if (!w) lane1 = psq_dequant((f64)read_be16(ptr + 2u), scale); break;
+        case 6: lane0 = psq_dequant((f64)(s8)ptr[0], scale); if (!w) lane1 = psq_dequant((f64)(s8)ptr[1], scale); break;
+        default: lane0 = psq_dequant((f64)(s16)read_be16(ptr), scale); if (!w) lane1 = psq_dequant((f64)(s16)read_be16(ptr + 2u), scale); break;
+        }
+        cpu->fpr[frD] = lane0;
+        cpu->ps1[frD] = lane1;
+        return true;
+    }
     cpu->fpr[frD] = psq_load_value(cpu, ea, type, scale);
     cpu->ps1[frD] = w ? 1.0 : psq_load_value(cpu, ea + size, type, scale);
     return true;
@@ -429,10 +498,35 @@ bool ppc_psq_store(CPUState* cpu, u8 frS, u32 ea, bool w, u8 gqr_index, bool ind
         }
         return true;
     }
-    if (s_psq_type_size[type] == 0) /* invalid GQR type: nothing is stored */
+    u32 size = s_psq_type_size[type];
+    if (size == 0) /* invalid GQR type: nothing is stored */
         return true;
-
-    s32 scale = gqr_scale(gqr >> 8);
+    if (PPC_LIKELY(!g_mem_write_journal)) {
+        u8* ptr = psq_fast_ptr(cpu, ea, size * (w ? 1u : 2u));
+        if (PPC_LIKELY(ptr != NULL)) {
+            const s32 scale = gqr_scale(gqr >> 8);
+            const f32 multiplier = psq_scale_f32(scale);
+            for (u32 i = 0; i < (w ? 1u : 2u); ++i) {
+                const f64 lane = i == 0 ? cpu->fpr[frS] : cpu->ps1[frS];
+                s64 q;
+                if (type == 4u)
+                    q = psq_quantize_int(lane, multiplier, 0, 255);
+                else if (type == 5u)
+                    q = psq_quantize_int(lane, multiplier, 0, 65535);
+                else if (type == 6u)
+                    q = psq_quantize_int(lane, multiplier, -128, 127);
+                else
+                    q = psq_quantize_int(lane, multiplier, -32768, 32767);
+                u8* dst = ptr + i * size;
+                if (size == 1u)
+                    *dst = (u8)q;
+                else
+                    write_be16(dst, (u16)q);
+            }
+            return true;
+        }
+    }
+    const s32 scale = gqr_scale(gqr >> 8);
     psq_store_pair(cpu, ea, type, scale, cpu->fpr[frS], cpu->ps1[frS], w);
     return true;
 }

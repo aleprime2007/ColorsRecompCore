@@ -19,7 +19,7 @@ namespace GPFifo
 constexpr u32 GATHER_PIPE_PHYSICAL_ADDRESS = 0x0C008000;
 
 constexpr u32 GATHER_PIPE_SIZE = 32;
-constexpr u32 GATHER_PIPE_EXTRA_SIZE = GATHER_PIPE_SIZE * 16;
+constexpr u32 GATHER_PIPE_EXTRA_SIZE = GATHER_PIPE_SIZE * 256;
 
 class GPFifoManager final
 {
