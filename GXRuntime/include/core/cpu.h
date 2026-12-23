@@ -411,7 +411,7 @@ void ppc_program_exception(CPUState* cpu, u32 cause, u32 cia);
  * themselves (StrikersRecomp standalone; see recomp-codegen.md Lazy FPU). */
 bool ppc_fp_available(CPUState* cpu, u32 cia);
 void ppc_lazy_fp_set_enabled(bool enabled);
-extern bool g_ppc_lazy_fp_enabled;
+extern bool g_ppc_lazy_fp_enabled __attribute__((visibility("hidden")));
 void ppc_fallback_instruction(CPUState* cpu, u32 raw, u32 cia);
 bool ppc_host_call(CPUState* cpu, u32 address);
 void ppc_system_call_exception(CPUState* cpu, u32 cia);
@@ -439,7 +439,7 @@ static __attribute__((always_inline)) inline bool ppc_fp_available_inline(CPUSta
 
 static inline f64 ppc_psq_load_f32_hdr(u32 bits) {
     const u32 a = bits & 0x7FFFFFFFu;
-    if (GXRUNTIME_LIKELY(a - 0x00800000u <= 0x7EFFFFFFu || a == 0u))
+    if (GXRUNTIME_LIKELY(a - 0x7F800001u > 0x003FFFFEu))
         return (f64)f32_value(bits);
     return f64_value(convert_to_double(bits));
 }

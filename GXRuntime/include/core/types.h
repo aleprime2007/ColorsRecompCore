@@ -77,6 +77,8 @@ typedef union __attribute__((packed, aligned(1))) GuestMemAccess {
 } GuestMemAccess;
 #endif
 
+static inline u8 read_be8(const u8* p) { return ((const GuestMemAccess*)p)->b; }
+static inline void write_be8(u8* p, u8 v) { ((GuestMemAccess*)p)->b = v; }
 static inline u16 read_be16(const u8* p) {
     const u16 v = ((const GuestMemAccess*)p)->h;
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
@@ -185,8 +187,8 @@ static inline u32 convert_to_single(u64 x) {
 }
 
 static inline u32 convert_to_single_ftz(u64 x) {
-    u32 exp = (u32)((x >> 52) & 0x7FFu);
-    if (exp > 896 || (x & ~0x8000000000000000ull) == 0)
+    const u32 exp = (u32)((x >> 52) & 0x7FFu);
+    if (__builtin_expect(exp > 896u, 1))
         return (u32)(((x >> 32) & 0xC0000000u) | ((x >> 29) & 0x3FFFFFFFu));
     return (u32)((x >> 32) & 0x80000000u);
 }
