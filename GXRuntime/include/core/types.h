@@ -188,7 +188,11 @@ static inline u32 convert_to_single(u64 x) {
 
 static inline u32 convert_to_single_ftz(u64 x) {
     const u32 exp = (u32)((x >> 52) & 0x7FFu);
+#if defined(__GNUC__) || defined(__clang__)
     if (__builtin_expect(exp > 896u, 1))
+#else
+    if (exp > 896u)
+#endif
         return (u32)(((x >> 32) & 0xC0000000u) | ((x >> 29) & 0x3FFFFFFFu));
     return (u32)((x >> 32) & 0x80000000u);
 }
