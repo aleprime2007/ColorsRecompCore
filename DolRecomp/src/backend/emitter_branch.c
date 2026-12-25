@@ -4,9 +4,14 @@
 
 static void emit_dynamic_branch(FILE* out, const PPCInst* inst, const char* target_expr) {
     if (inst->lk) {
+        /* Branch-and-link must capture its target before updating LR; for
+         * blrl/bclrl the target is the old LR itself. */
+        fprintf(out, "            u32 target = %s;\n", target_expr);
         fprintf(out, "            ctx->lr = 0x%08Xu;\n", inst->address + 4);
+        fprintf(out, "            ctx->pc = target;\n");
+    } else {
+        fprintf(out, "            ctx->pc = %s;\n", target_expr);
     }
-    fprintf(out, "            ctx->pc = %s;\n", target_expr);
     fprintf(out, "            return;\n");
 }
 
